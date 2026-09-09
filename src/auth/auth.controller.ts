@@ -18,6 +18,7 @@ import { HelperService } from 'src/helper/helper.service';
 import { loginotpservice } from './otp.service';
 import { SubscriptionService } from './subscription.service';
 import { buildOtpSms, OTP_TEMPLATE_ID } from 'src/helper/sms-templates';
+import { digitsOnly, mobileKey, mobileProblem, toDialable } from './contact.policy';
 interface ApiResponse {
   statusCode: number;
   isSuccess: boolean;
@@ -299,14 +300,23 @@ export class AuthController {
       return { statusCode: 401, isSuccess: false, message: 'Not signed in', data: null };
     }
 
-    const mobile = String(dto.mobile ?? '').replace(/\D/g, '').slice(-10);
-    if (mobile.length !== 10) {
-      return {
-        statusCode: 400,
-        isSuccess: false,
-        message: 'Please enter a valid 10-digit mobile number.',
-        data: null,
-      };
+    /*
+     * Store the number the way the email signup does — country code and all.
+     *
+     * This kept only the last ten digits, so every account created through
+     * Google landed in the table without a country code while the email path
+     * stored a full international number. It also hard-coded ten digits, which
+     * is wrong for the UAE at nine and Singapore at eight, so those could not
+     * finish signing up at all. The shared policy decides now, as it already
+     * does for the other path.
+     *
+     * Lookups are unaffected: findByMobile and findConflicts compare on the
+     * last ten digits, so rows written either way still resolve.
+     */
+    const mobile = digitsOnly(dto.mobile ?? '');
+    const badMobile = mobileProblem(mobile);
+    if (badMobile) {
+      return { statusCode: 400, isSuccess: false, message: badMobile, data: null };
     }
 
     const gate = this.consumeSignupOtp(mobile, dto.otp);
@@ -436,10 +446,12 @@ export class AuthController {
 
   /** Returns an error response when the OTP is missing, wrong or expired. */
   private consumeSignupOtp(mobile?: string, otp?: string): ApiResponse | null {
-    const mobileKey = String(mobile ?? '').trim();
+    // The last ten digits at both ends, so it no longer matters whether the
+    // caller sent a national number or a full international one.
+    const otpKey = mobileKey(mobile ?? '');
     const supplied = String(otp ?? '').trim();
 
-    if (!mobileKey || !supplied) {
+    if (!otpKey || !supplied) {
       return {
         statusCode: 400,
         isSuccess: false,
@@ -448,7 +460,7 @@ export class AuthController {
       };
     }
 
-    const stored = this.loginotpservice.getStoredOtp(mobileKey);
+    const stored = this.loginotpservice.getStoredOtp(otpKey);
     if (!stored) {
       return {
         statusCode: 400,
@@ -459,7 +471,7 @@ export class AuthController {
     }
 
     if (new Date() > new Date(stored.expiresAt)) {
-      this.loginotpservice.removeStoredOtp(mobileKey);
+      this.loginotpservice.removeStoredOtp(otpKey);
       return { statusCode: 400, isSuccess: false, message: 'OTP expired.', data: null };
     }
 
@@ -467,7 +479,7 @@ export class AuthController {
       return { statusCode: 400, isSuccess: false, message: 'Invalid OTP.', data: null };
     }
 
-    this.loginotpservice.removeStoredOtp(mobileKey);
+    this.loginotpservice.removeStoredOtp(otpKey);
     return null;
   }
 
@@ -479,12 +491,14 @@ export class AuthController {
     const lastSixDigits = await this.helperService.getLastSixDigits(otpStr);
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // Expires in 5 minutes
     console.log('value genrate ', otp)
-    this.loginotpservice.storeOtp(mobile, otpStr, expiresAt);
+    // Stored under the last ten digits so the verify step matches whichever
+    // format it is given, and handed to the gateway in the form it expects.
+    this.loginotpservice.storeOtp(mobileKey(mobile), otpStr, expiresAt);
 
     // Same wording as before, now from the shared builder so the body and the
     // DLT template id can never drift apart.
     await this.helperService.sendSms(
-      mobile,
+      toDialable(mobile),
       buildOtpSms(lastSixDigits),
       OTP_TEMPLATE_ID,
     );
@@ -500,9 +514,10 @@ export class AuthController {
   async newlog(@Body() newcustomerlogininfoDTO: logininfoDTO): Promise<ApiResponse> {
     try {
       const { otp, mobile } = newcustomerlogininfoDTO;
-      const mobileKey = String(mobile ?? '').trim();
+      // The same key the code was stored under.
+      const otpKey = mobileKey(mobile ?? '');
 
-      const stored = this.loginotpservice.getStoredOtp(mobileKey);
+      const stored = this.loginotpservice.getStoredOtp(otpKey);
 
       if (!stored) {
         return {
@@ -526,7 +541,7 @@ export class AuthController {
 
       // ✅ Check if OTP expired
       if (new Date() > new Date(expiresAt)) {
-        this.loginotpservice.removeStoredOtp(mobileKey);
+        this.loginotpservice.removeStoredOtp(otpKey);
         return {
           statusCode: 400,
           isSuccess: false,
@@ -535,12 +550,12 @@ export class AuthController {
         };
       }
 
-      this.loginotpservice.removeStoredOtp(mobileKey);
+      this.loginotpservice.removeStoredOtp(otpKey);
 
       // The OTP is good; now the mobile has to belong to a real account.
       // This path only signs existing users in — creating one here would need
       // an email, and the table's UNIQUE(Email) allows just a single NULL.
-      const session = await this.authService.loginWithMobile(mobileKey);
+      const session = await this.authService.loginWithMobile(otpKey);
       const mid: number = Math.floor(Math.random() * 900) + 100;
 
       if (!session) {
@@ -548,7 +563,7 @@ export class AuthController {
           statusCode: 200,
           isSuccess: false,
           message: 'That mobile number is not registered. Please sign up with Google first.',
-          data: { mobile: mobileKey, mid },
+          data: { mobile: otpKey, mid },
         };
       }
 
