@@ -388,8 +388,8 @@ export class PersonInfoController implements OnModuleInit {
         statusCode: 200,
         isSuccess: true,
         message: hostEmailSent
-          ? 'Meeting scheduled — everyone notified, invite goes out 10 minutes before, and your host link is in your inbox'
-          : 'Meeting scheduled — everyone notified, invite goes out 10 minutes before',
+          ? 'Meeting scheduled. Invitations have been sent, a reminder will follow 10 minutes before the start, and your host link has been emailed to you.'
+          : 'Meeting scheduled. Invitations have been sent and a reminder will follow 10 minutes before the start.',
         data: {
           ...scheduled,
           meetingAt: meetingAt.toISOString(),
@@ -570,12 +570,12 @@ export class PersonInfoController implements OnModuleInit {
       return { statusCode: 400, isSuccess: false, message: 'Invalid newTime', data: null };
     }
     if (runAt.getTime() <= Date.now()) {
-      return { statusCode: 400, isSuccess: false, message: 'Pick a future date and time.', data: null };
+      return { statusCode: 400, isSuccess: false, message: 'Please select a future date and time.', data: null };
     }
 
     const job = this.meetingSchedulerService.getJobStatus(scheduleId);
     if (!job) {
-      return { statusCode: 404, isSuccess: false, message: 'That scheduled meeting no longer exists.', data: null };
+      return { statusCode: 404, isSuccess: false, message: 'This scheduled meeting could not be found. It may have been cancelled.', data: null };
     }
 
     // The user picks the meeting's new time; the job itself is a reminder, so
@@ -592,7 +592,7 @@ export class PersonInfoController implements OnModuleInit {
         isSuccess: false,
         message:
           moved.reason === 'completed'
-            ? 'Those invites have already gone out, so the time cannot be changed here.'
+            ? 'Invitations for this meeting have already been sent, so it can no longer be rescheduled here.'
             : `This meeting cannot be rescheduled (${moved.reason}).`,
         data: null,
       };
@@ -610,7 +610,9 @@ export class PersonInfoController implements OnModuleInit {
     return {
       statusCode: 200,
       isSuccess: true,
-      message: notified ? 'Meeting moved and everyone notified.' : 'Meeting moved.',
+      message: notified
+        ? 'The meeting has been rescheduled and all participants have been notified.'
+        : 'The meeting has been rescheduled.',
       data: { scheduleId, runAt: runAt.toISOString(), notified },
     };
   }
@@ -625,7 +627,7 @@ export class PersonInfoController implements OnModuleInit {
 
     const job = this.meetingSchedulerService.getJobStatus(scheduleId);
     if (!job) {
-      return { statusCode: 404, isSuccess: false, message: 'That scheduled meeting no longer exists.', data: null };
+      return { statusCode: 404, isSuccess: false, message: 'This scheduled meeting could not be found. It may have been cancelled.', data: null };
     }
 
     const stopped = this.meetingSchedulerService.cancel(scheduleId);
@@ -635,7 +637,7 @@ export class PersonInfoController implements OnModuleInit {
         isSuccess: false,
         message:
           stopped.reason === 'completed'
-            ? 'Those invites have already been sent.'
+            ? 'Invitations for this meeting have already been sent, so it can no longer be cancelled here.'
             : `This meeting cannot be cancelled (${stopped.reason}).`,
         data: null,
       };
@@ -653,7 +655,9 @@ export class PersonInfoController implements OnModuleInit {
     return {
       statusCode: 200,
       isSuccess: true,
-      message: notified ? 'Meeting cancelled and everyone notified.' : 'Meeting cancelled.',
+      message: notified
+        ? 'The meeting has been cancelled and all participants have been notified.'
+        : 'The meeting has been cancelled.',
       data: { scheduleId, notified },
     };
   }
@@ -1036,8 +1040,8 @@ export class PersonInfoController implements OnModuleInit {
       statusCode: 200,
       isSuccess: true,
       message: dto.scheduleAt
-        ? 'Meeting scheduled & invite email sent successfully'
-        : 'Invite email sent successfully',
+        ? 'Meeting scheduled. Invitations have been sent successfully.'
+        : 'Invitations sent successfully.',
       data: [
         { type: 'to', recipients: emails, isSuccess: emailRes },
         ...(cc.length ? [{ type: 'cc', recipients: cc, isSuccess: emailRes }] : []),
