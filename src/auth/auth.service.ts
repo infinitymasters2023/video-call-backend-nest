@@ -14,7 +14,7 @@ import {
   ContactVerificationService,
   maskEmail,
 } from './contact-verification.service';
-import { emailProblem, mobileProblem, toDialable } from './contact.policy';
+import { emailProblem, fullNameProblem, mobileProblem, toDialable } from './contact.policy';
 
 /** Handlebars source for the verification email. `code` is the only variable. */
 const OTP_EMAIL_TEMPLATE = `
@@ -107,7 +107,9 @@ export class AuthService {
     if (requestOrigin && this.isLocalOrigin(requestOrigin)) {
       // IIS proxies to Nest as http://localhost:5083. That looks local, but
       // Google must get the public callback registered in Cloud Console.
-      if (explicit && !this.isLocalOrigin(explicit)) {
+      // A local callback set in .env.local is the URL registered for local
+      // development, so honour it rather than the proxied request's own origin.
+      if (explicit) {
         return explicit.replace(/\/$/, '');
       }
       const apiBase = (this.config.get<string>('API_PUBLIC_URL') || '').replace(/\/$/, '');
@@ -356,23 +358,21 @@ export class AuthService {
       return { isSuccess: false, message: 'Email is required.', data: null };
     }
 
-    try {
-      if (dto.googleId) {
-        const record = await this.users.upsertGoogleUser({
-          googleId: dto.googleId,
-          email,
-          fullName,
-        });
-        if (!record) {
-          return { isSuccess: false, message: 'Could not link that Google account.', data: null };
-        }
-        return {
-          isSuccess: true,
-          message: 'Google account linked',
-          data: { ...this.users.toPublic(record), accessToken: this.signUserToken(record) },
-        };
-      }
+    // Google accounts are created only by the server-side OAuth callback
+    // (loginWithGoogleCode). A googleId sent in this request body is not proof
+    // of anything, so it is never trusted here.
+    if (dto.googleId) {
+      return {
+        isSuccess: false,
+        message: 'Please use "Continue with Google" to sign up with Google.',
+        data: null,
+      };
+    }
 
+    const badName = fullNameProblem(fullName);
+    if (badName) return { isSuccess: false, message: badName, data: null };
+
+    try {
       if (!dto.password) {
         return { isSuccess: false, message: 'Password is required.', data: null };
       }
@@ -443,16 +443,6 @@ export class AuthService {
       this.logger.error('Failed to create account', err);
       return { isSuccess: false, message: 'Could not create your account.', data: null };
     }
-  }
-
-  /** @deprecated use createAccount */
-  async googleLogin(
-    fullName: string,
-    email: string,
-    googleId: string,
-    mobile?: string,
-  ) {
-    return this.createAccount({ fullName, email, googleId, mobile });
   }
 
   publicUser(record: InfymeetUser) {

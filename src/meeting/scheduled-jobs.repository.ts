@@ -144,6 +144,8 @@ export class ScheduledJobsRepository {
 
   /** Everything for a host, for the scheduled-meetings panel. */
   async listForHost(hostEmail?: string): Promise<any[]> {
+    // No email, no list: an empty filter used to return every host's meetings.
+    if (!(hostEmail ?? '').trim()) return [];
     try {
       return await this.db.query(
         `SELECT j.ScheduleGuid, j.RunAt, j.Status, j.LastError, j.CreatedDate,

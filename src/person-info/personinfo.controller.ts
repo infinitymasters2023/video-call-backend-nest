@@ -685,12 +685,12 @@ export class PersonInfoController implements OnModuleInit {
     const template = `
       <div dir="ltr">
         <p>Hello,</p>
-        <p>A quick reminder: <strong>${title}</strong> starts shortly.</p>
+        <p>A quick reminder: <strong>${this.html(title)}</strong> starts shortly.</p>
         <p style="margin:0 0 8px"><strong>When:</strong> ${whenText}</p>
-        <p>Meeting Link: <a href="${dto.meetingLink}">Click here to join</a></p>
+        <p>Meeting Link: <a href="${this.html(dto.meetingLink)}">Click here to join</a></p>
         <p>
           Regards<br>
-          ${hostName}<br>
+          ${this.html(hostName)}<br>
           Infinity Assurance Solutions Pvt. Ltd.
         </p>
       </div>
@@ -753,21 +753,21 @@ export class PersonInfoController implements OnModuleInit {
       ? `
       <div dir="ltr">
         <p>Hello,</p>
-        <p><strong>${hostName}</strong> has cancelled this meeting.</p>
-        <p style="margin:0 0 8px"><strong>Meeting:</strong> ${title}</p>
+        <p><strong>${this.html(hostName)}</strong> has cancelled this meeting.</p>
+        <p style="margin:0 0 8px"><strong>Meeting:</strong> ${this.html(title)}</p>
         <p style="margin:0 0 8px"><strong>Was scheduled for:</strong> ${whenText}</p>
         <p>It has been removed from your calendar. No action is needed.</p>
-        <p>Regards<br>${hostName}<br>Infinity Assurance Solutions Pvt. Ltd.</p>
+        <p>Regards<br>${this.html(hostName)}<br>Infinity Assurance Solutions Pvt. Ltd.</p>
       </div>`
       : `
       <div dir="ltr">
         <p>Hello,</p>
-        <p><strong>${hostName}</strong> has moved this meeting to a new time.</p>
-        <p style="margin:0 0 8px"><strong>Meeting:</strong> ${title}</p>
+        <p><strong>${this.html(hostName)}</strong> has moved this meeting to a new time.</p>
+        <p style="margin:0 0 8px"><strong>Meeting:</strong> ${this.html(title)}</p>
         <p style="margin:0 0 8px"><strong>New time:</strong> ${whenText}</p>
-        <p>Meeting Link: <a href="${meta.meetingLink}">Click here to join</a></p>
+        <p>Meeting Link: <a href="${this.html(meta.meetingLink)}">Click here to join</a></p>
         <p>Your calendar entry has been updated automatically.</p>
-        <p>Regards<br>${hostName}<br>Infinity Assurance Solutions Pvt. Ltd.</p>
+        <p>Regards<br>${this.html(hostName)}<br>Infinity Assurance Solutions Pvt. Ltd.</p>
       </div>`;
 
     const ics = this.buildMeetingIcs({
@@ -800,6 +800,16 @@ export class PersonInfoController implements OnModuleInit {
     } catch {
       return false;
     }
+  }
+
+  /** Escape user-typed text before it goes into an email's HTML. */
+  private html(s?: string | null): string {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   /** Human-readable IST time string for the email body. */
@@ -836,7 +846,7 @@ export class PersonInfoController implements OnModuleInit {
       : 'Your meeting host link';
 
     const titleBlock = title
-      ? `<p style="margin:0 0 8px"><strong>Meeting:</strong> ${title}</p>`
+      ? `<p style="margin:0 0 8px"><strong>Meeting:</strong> ${this.html(title)}</p>`
       : '';
     const whenBlock = whenText
       ? `<p style="margin:0 0 8px"><strong>When:</strong> ${whenText}</p>`
@@ -844,11 +854,11 @@ export class PersonInfoController implements OnModuleInit {
 
     const template = `
       <div dir="ltr">
-        <p>Hi ${inviterName},</p>
+        <p>Hi ${this.html(inviterName)},</p>
         <p>You're the host of this meeting. Use the private link below to start it and admit people from the waiting room.</p>
         ${titleBlock}
         ${whenBlock}
-        <p>🎬 Host link (keep this private): <a href="${dto.hostLink}">Start the meeting as host</a></p>
+        <p>🎬 Host link (keep this private): <a href="${this.html(dto.hostLink)}">Start the meeting as host</a></p>
         <p style="color:#64748b;font-size:13px">Anyone who opens this link joins as a host, so don't forward it to guests — send them the regular invite instead.</p>
         <p>
           Regards<br>
@@ -915,11 +925,11 @@ export class PersonInfoController implements OnModuleInit {
     // CC recipients (exclude any that are already in the To list).
     const cc = clean(dto.cc).filter((e) => !emails.includes(e));
 
-    if (!meetingLink) {
+    if (!meetingLink || !/^https?:\/\//i.test(meetingLink.trim())) {
       return {
         statusCode: 400,
         isSuccess: false,
-        message: 'meetingLink is required',
+        message: 'A valid meeting link is required',
         data: null,
       };
     }
@@ -941,7 +951,7 @@ export class PersonInfoController implements OnModuleInit {
         : `${inviterName} has invited you to a video meeting`);
 
     const titleBlock = title?.trim()
-      ? `<p style="margin:0 0 8px"><strong>Meeting:</strong> ${title.trim()}</p>`
+      ? `<p style="margin:0 0 8px"><strong>Meeting:</strong> ${this.html(title.trim())}</p>`
       : '';
 
     // Always show the scheduled meeting time when available (independent of
@@ -968,20 +978,20 @@ export class PersonInfoController implements OnModuleInit {
     // Only render the inviter's custom message; the standard invite line below
     // is the single source of the "you're invited" sentence (no duplication).
     const messageBlock = message?.trim()
-      ? `<p style="margin:0 0 12px">${message.trim().replace(/\n/g, '<br>')}</p>`
+      ? `<p style="margin:0 0 12px">${this.html(message.trim()).replace(/\n/g, '<br>')}</p>`
       : '';
 
     const template = `
       <div dir="ltr">
         <p>Hello,</p>
-        <p><strong>${inviterName}</strong> has invited you to a video meeting on InfyMeet.</p>
+        <p><strong>${this.html(inviterName)}</strong> has invited you to a video meeting on InfyMeet.</p>
         ${titleBlock}
         ${whenBlock}
         ${messageBlock}
-        <p>📍 Meeting Link: <a href="${meetingLink}">Click here to join</a></p>
+        <p>📍 Meeting Link: <a href="${this.html(meetingLink)}">Click here to join</a></p>
         <p>
           Regards<br>
-          ${inviterName}<br>
+          ${this.html(inviterName)}<br>
           Infinity Assurance Solutions Pvt. Ltd.
         </p>
       </div>

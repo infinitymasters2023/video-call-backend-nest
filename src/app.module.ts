@@ -13,7 +13,8 @@ import { LiveTranscribeModule } from './live-transcribe/live-transcribe.module';
 import { AuthModule } from './auth/auth.module';
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true, envFilePath: '.env' }),
+    // .env.local (developer machine only, never deployed) overrides .env.
+    ConfigModule.forRoot({ isGlobal: true, envFilePath: ['.env.local', '.env'] }),
     DatabaseModule,
     AuthModule,
     LiveTranslateModule,

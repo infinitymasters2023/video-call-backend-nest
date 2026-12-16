@@ -45,6 +45,22 @@ export function emailProblem(value: string): string | null {
   return null;
 }
 
+/**
+ * A display name: 2–80 characters, letters required, and only the punctuation
+ * real names use. Mirrored by `service/contact-validation.ts` in the frontend.
+ */
+export function fullNameProblem(value: string): string | null {
+  const v = String(value ?? '').trim().replace(/\s+/g, ' ');
+  if (!v) return 'Full name is required.';
+  if (v.length < 2) return 'Full name must be at least 2 characters.';
+  if (v.length > 80) return 'Full name must be 80 characters or fewer.';
+  if (!/\p{L}/u.test(v)) return 'Full name must contain letters.';
+  if (!/^[\p{L}\p{M} .'-]+$/u.test(v)) {
+    return "Full name can only use letters, spaces, dots, hyphens and apostrophes.";
+  }
+  return null;
+}
+
 export function digitsOnly(value: string): string {
   return String(value ?? '').replace(/\D/g, '');
 }

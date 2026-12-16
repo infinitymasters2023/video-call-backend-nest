@@ -164,7 +164,14 @@ export class AuthController {
       return this.sendBrowserTo(res, `${frontend}/auth/google-success/?${params.toString()}`);
     } catch (err) {
       console.error('Google callback failed', err);
-      return this.sendBrowserTo(res, `${frontend}/login/?error=google_auth_failed`);
+      // Google itself succeeded but we could not reach the database to find or
+      // create the account. Say so, instead of blaming Google.
+      const e = err as { name?: string; code?: string };
+      const dbDown =
+        e?.name === 'ConnectionError' ||
+        ['ETIMEOUT', 'ESOCKET', 'ECONNCLOSED', 'ECONNREFUSED', 'ENOTOPEN'].includes(e?.code ?? '');
+      const reason = dbDown ? 'server_unavailable' : 'google_auth_failed';
+      return this.sendBrowserTo(res, `${frontend}/login/?error=${reason}`);
     }
   }
 
