@@ -137,7 +137,7 @@ export class AuthService {
     return `${apiBase}/auth/google/callback`;
   }
 
-  getGoogleAuthUrl(next?: string, requestOrigin?: string): string {
+  getGoogleAuthUrl(next?: string, requestOrigin?: string, pageOrigin?: string): string {
     const clientId = this.config.getOrThrow<string>('GOOGLE_CLIENT_ID');
     const redirectUri = this.getRedirectUri(requestOrigin);
 
@@ -153,7 +153,7 @@ export class AuthService {
     // Google requires the redirect_uri on the token exchange to be byte-identical
     // to the one on the auth request, so the exact string travels in `state`
     // rather than being derived a second time and risking a mismatch.
-    params.set('state', this.encodeOAuthState(next, redirectUri));
+    params.set('state', this.encodeOAuthState(next, redirectUri, pageOrigin));
 
     return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
   }
@@ -164,10 +164,32 @@ export class AuthService {
    * Only same-site paths are carried, so a crafted `next` cannot turn the
    * callback into an open redirect to another host.
    */
-  private encodeOAuthState(next: string | undefined, redirectUri: string): string {
+  private encodeOAuthState(
+    next: string | undefined,
+    redirectUri: string,
+    pageOrigin?: string,
+  ): string {
     const safeNext = next && next.startsWith('/') && !next.startsWith('//') ? next : '';
-    return Buffer.from(JSON.stringify({ n: safeNext, r: redirectUri }), 'utf8')
-      .toString('base64url');
+    // The page the user started on (e.g. https://192.168.0.38:3000), so sign-in
+    // returns there instead of FRONTEND_URL. Only local/LAN origins are kept,
+    // so this cannot become an open redirect to another site.
+    const safeFrontend = this.safeLocalOrigin(pageOrigin);
+    return Buffer.from(
+      JSON.stringify({ n: safeNext, r: redirectUri, ...(safeFrontend ? { f: safeFrontend } : {}) }),
+      'utf8',
+    ).toString('base64url');
+  }
+
+  /** `https://host:port` for a localhost / private-LAN address, else ''. */
+  safeLocalOrigin(value?: string): string {
+    if (!value) return '';
+    try {
+      const url = new URL(value);
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+      return this.isLocalOrigin(url.origin) ? url.origin : '';
+    } catch {
+      return '';
+    }
   }
 
   /**
@@ -176,18 +198,18 @@ export class AuthService {
    * Tolerates the older plain-path format so a sign-in already in flight when
    * this deployed still completes instead of dead-ending.
    */
-  decodeOAuthState(state?: string): { next: string; redirectUri: string } {
+  decodeOAuthState(state?: string): { next: string; redirectUri: string; frontend?: string } {
     if (!state) return { next: '', redirectUri: '' };
     try {
       const raw = Buffer.from(state, 'base64url').toString('utf8');
 
       if (raw.startsWith('{')) {
-        const parsed = JSON.parse(raw) as { n?: string; r?: string };
+        const parsed = JSON.parse(raw) as { n?: string; r?: string; f?: string };
         const next =
           parsed.n && parsed.n.startsWith('/') && !parsed.n.startsWith('//')
             ? parsed.n
             : '';
-        return { next, redirectUri: parsed.r || '' };
+        return { next, redirectUri: parsed.r || '', frontend: this.safeLocalOrigin(parsed.f) };
       }
 
       const legacy = raw.startsWith('/') && !raw.startsWith('//') ? raw : '';
