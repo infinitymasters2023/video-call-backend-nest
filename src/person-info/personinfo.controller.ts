@@ -8,7 +8,7 @@ import { PersonInfoService } from './personinfo.service';
 import { GetServiceCallDTO, SendCustomInviteDTO, SendMeetingDTO, TestWhatsappDto } from './personinfo.dtos';
 import { HelperService } from 'src/helper/helper.service';
 import { WhatsappService } from 'src/helper/whatsapp.service';
-import { MeetingSchedulerService } from './meeting-scheduler.service';
+import { MeetingSchedulerService, ScheduleMeta } from './meeting-scheduler.service';
 import { MeetingsRepository } from 'src/meeting/meetings.repository';
 import { ScheduledJobsRepository } from 'src/meeting/scheduled-jobs.repository';
 import { AuthService } from 'src/auth/auth.service';
@@ -573,8 +573,24 @@ export class PersonInfoController implements OnModuleInit {
       return { statusCode: 400, isSuccess: false, message: 'Please select a future date and time.', data: null };
     }
 
-    const job = this.meetingSchedulerService.getJobStatus(scheduleId);
-    if (!job) {
+    // The meeting's details: from the live timer if this process has it,
+    // otherwise from the stored row (a reminder that already ran, failed, or
+    // was lost when the server restarted can still be moved).
+    const live = this.meetingSchedulerService.getJobStatus(scheduleId);
+    let meta: ScheduleMeta | null = (live?.meta as ScheduleMeta) ?? null;
+    let storedStatus: string | undefined;
+    if (!meta) {
+      const row = await this.jobsRepo.loadOne(scheduleId);
+      if (row) {
+        storedStatus = row.Status;
+        try {
+          meta = { ...(row.Payload ? JSON.parse(row.Payload) : {}), meetingId: row.MeetingID };
+        } catch {
+          meta = { meetingId: row.MeetingID };
+        }
+      }
+    }
+    if (!meta) {
       return { statusCode: 404, isSuccess: false, message: 'This scheduled meeting could not be found. It may have been cancelled.', data: null };
     }
 
@@ -585,26 +601,44 @@ export class PersonInfoController implements OnModuleInit {
       Math.max(runAt.getTime() - REMINDER_LEAD_MS, Date.now() + 60 * 1000),
     );
 
-    const moved = this.meetingSchedulerService.reschedule(scheduleId, remindAt);
+    const nextMeta: ScheduleMeta = { ...meta, meetingAt: runAt.toISOString() };
+    // Rebuilt from the meeting's details so the reminder states the new time.
+    const reminderDto = {
+      meetingLink: nextMeta.meetingLink,
+      emails: nextMeta.emails ?? [],
+      title: nextMeta.title,
+      participantName: nextMeta.hostName,
+      hostEmail: nextMeta.hostEmail,
+      durationMinutes: nextMeta.durationMinutes,
+      scheduleAt: runAt.toISOString(),
+    } as unknown as SendCustomInviteDTO;
+
+    const moved = this.meetingSchedulerService.revive(
+      scheduleId,
+      remindAt,
+      nextMeta,
+      async () => this.dispatchReminder(reminderDto),
+      storedStatus,
+    );
     if (!moved.ok) {
       return {
         statusCode: 409,
         isSuccess: false,
         message:
-          moved.reason === 'completed'
-            ? 'Invitations for this meeting have already been sent, so it can no longer be rescheduled here.'
-            : `This meeting cannot be rescheduled (${moved.reason}).`,
+          moved.reason === 'cancelled'
+            ? 'This meeting was cancelled, so it cannot be rescheduled.'
+            : moved.reason === 'running'
+              ? 'The reminder for this meeting is being sent right now. Please try again in a moment.'
+              : `This meeting cannot be rescheduled (${moved.reason}).`,
         data: null,
       };
     }
-
-    this.meetingSchedulerService.updateMeta(scheduleId, {
-      meetingAt: runAt.toISOString(),
-    });
+    // Saves the new meeting time with the row, so the list shows it.
+    this.meetingSchedulerService.updateMeta(scheduleId, { meetingAt: nextMeta.meetingAt });
 
     let notified = false;
     if (body?.notify !== false) {
-      notified = await this.sendCalendarUpdate(job.meta, runAt, 'REQUEST');
+      notified = await this.sendCalendarUpdate(nextMeta, runAt, 'REQUEST');
     }
 
     return {

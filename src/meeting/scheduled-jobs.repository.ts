@@ -126,7 +126,24 @@ export class ScheduledJobsRepository {
     }
   }
 
-  /** Jobs that still need to run — used to rebuild timers on boot. */
+  /** One job by id, whatever its status — used to re-arm a meeting being moved. */
+  async loadOne(scheduleGuid: string): Promise<JobRow | null> {
+    try {
+      const rows = await this.db.query<JobRow>(
+        `SELECT ScheduleGuid, MeetingID, HostUserID, RunAt, Status,
+                SequenceNo, Payload, AttemptCount, LastError
+         FROM dbo.infymeet_scheduled_jobs
+         WHERE ScheduleGuid = CAST(@ScheduleGuid AS UNIQUEIDENTIFIER)`,
+        { ScheduleGuid: scheduleGuid },
+      );
+      return rows[0] ?? null;
+    } catch (err) {
+      this.logger.warn(`Could not load job ${scheduleGuid}: ${err}`);
+      return null;
+    }
+  }
+
+    /** Jobs that still need to run — used to rebuild timers on boot. */
   async loadPending(): Promise<JobRow[]> {
     try {
       return await this.db.query<JobRow>(

@@ -254,7 +254,47 @@ export class MeetingSchedulerService implements OnModuleInit {
     return { ok: true };
   }
 
-  /** Stop a pending job. Already-sent invites cannot be unsent. */
+  /**
+   * Move a meeting to a new time, whatever happened to its reminder so far.
+   *
+   * The reminder may already have gone out, failed, or been lost when the
+   * server restarted; the meeting itself can still be moved. The job is rebuilt
+   * with a fresh task (so the reminder names the new time) and armed again.
+   * Only a cancelled or currently-sending meeting is refused.
+   */
+  revive(
+    scheduleId: string,
+    runAt: Date,
+    meta: ScheduleMeta,
+    task: () => Promise<any>,
+    storedStatus?: string,
+  ): { ok: boolean; reason?: string } {
+    const id = this.key(scheduleId);
+    const existing = this.jobs.get(id);
+    const status = existing?.status ?? storedStatus;
+    if (status === 'cancelled' || status === 'running') return { ok: false, reason: status };
+
+    if (existing?.timeoutRef) clearTimeout(existing.timeoutRef);
+    const job: MeetingScheduleJob = {
+      id,
+      runAt: runAt.toISOString(),
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+      status: 'scheduled',
+      completedAt: null,
+      error: null,
+      result: null,
+      meta: { ...(existing?.meta ?? {}), ...meta },
+      task,
+      timeoutRef: null,
+    };
+    this.jobs.set(id, job);
+    this.arm(job, runAt);
+    void this.store.reschedule(scheduleId, runAt);
+    void this.store.setStatus(scheduleId, 'scheduled', null);
+    return { ok: true };
+  }
+
+    /** Stop a pending job. Already-sent invites cannot be unsent. */
   cancel(scheduleId: string): { ok: boolean; reason?: string } {
     const job = this.jobs.get(this.key(scheduleId));
     if (!job) return { ok: false, reason: 'not_found' };
