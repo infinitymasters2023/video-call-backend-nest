@@ -1,15 +1,26 @@
 /* eslint-disable prettier/prettier */
-import { Injectable } from '@nestjs/common';
+/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import * as nodemailer from 'nodemailer';
+import { createTransport, type Transporter } from 'nodemailer';
 import * as handlebars from 'handlebars';
-import axios from 'axios';
+import axios, { AxiosResponse } from 'axios';
 import { randomInt } from 'crypto';
 import { IMessageSetOptions } from 'node-imap';
 import { optionalSetting } from 'src/config/secrets';
+
+type EmailSendFailure = {
+    message: string;
+    code?: string;
+    command?: string;
+    responseCode?: number;
+    rejected?: string[];
+};
+
 @Injectable()
 export class HelperService {
-    private transporter: nodemailer.Transporter;
+    private readonly logger = new Logger(HelperService.name);
+    private transporter: Transporter;
     /** SMS gateway access key (SMS_ACCESS_KEY). */
     private readonly smsAccessKey: string;
     /** Address mail is sent from (SMTP_FROM, else SMTP_USER). */
@@ -22,7 +33,7 @@ export class HelperService {
         this.mailFrom = config.get<string>('SMTP_FROM')?.trim() || smtpUser;
         this.smsAccessKey = optionalSetting(config, 'SMS_ACCESS_KEY', 'sending SMS');
 
-        this.transporter = nodemailer.createTransport({
+        this.transporter = createTransport({
             service: config.get<string>('SMTP_SERVICE')?.trim() || 'Gmail',
             auth: { user: smtpUser, pass: smtpPass },
         });
@@ -63,7 +74,7 @@ export class HelperService {
         subject: string,
         cc?: string | string[],
         icalEvent?: { method?: string; filename?: string; content: string },
-    ) {
+    ): Promise<string | EmailSendFailure | undefined> {
         const compiledTemplate = handlebars.compile(template)(data);
         const mailOptions: {
             from: string;
@@ -91,12 +102,64 @@ export class HelperService {
             };
         }
         try {
-            const response = await this.transporter.sendMail(mailOptions);
+            const response = (await this.transporter.sendMail(mailOptions)) as {
+                messageId?: string;
+            };
             if (response.messageId) {
                 return 'Email sent successfully';
             }
         } catch (error) {
-            return error
+            const smtpError = error as {
+                code?: unknown;
+                command?: unknown;
+                responseCode?: unknown;
+                message?: unknown;
+            };
+            const safeDetails = {
+                code:
+                    typeof smtpError.code === 'string'
+                        ? smtpError.code
+                        : undefined,
+                command:
+                    typeof smtpError.command === 'string'
+                        ? smtpError.command
+                        : undefined,
+                responseCode:
+                    typeof smtpError.responseCode === 'number'
+                        ? smtpError.responseCode
+                        : undefined,
+                message:
+                    typeof smtpError.message === 'string'
+                        ? smtpError.message
+                        : 'Unknown SMTP error',
+            };
+            this.logger.error(
+                `SMTP send failed: ${JSON.stringify(safeDetails)}`,
+            );
+            return {
+                message:
+                    error instanceof Error
+                        ? error.message
+                        : 'Unknown SMTP error',
+                code:
+                    typeof smtpError.code === 'string'
+                        ? smtpError.code
+                        : undefined,
+                command:
+                    typeof smtpError.command === 'string'
+                        ? smtpError.command
+                        : undefined,
+                responseCode:
+                    typeof smtpError.responseCode === 'number'
+                        ? smtpError.responseCode
+                        : undefined,
+                rejected:
+                    Array.isArray((error as { rejected?: unknown }).rejected)
+                        ? (
+                              (error as { rejected: unknown[] }).rejected
+                          ).map((recipient) => String(recipient))
+                        : undefined,
+            };
         }
     }
 
@@ -145,9 +208,10 @@ export class HelperService {
         // to log rather than treated as authoritative. Never widen this into a
         // hard failure without confirming the real response format first.
         const suspected =
-            /(error|invalid|failed|failure|reject(ed)?|insufficient|blocked)/i.test(
+            /(error|invalid|failed|failure|reject(ed)?|insufficient|blocked)/i.test(
                 detail,
-            ) && !/(error|failure)\s*[:=]\s*(null|none|0|false)/i.test(detail);
+            ) &&
+            !/(error|failure)\s*[:=]\s*(null|none|0|false)/i.test(detail);
 
         if (suspected) {
             console.error(
@@ -159,31 +223,36 @@ export class HelperService {
         return { ok: !suspected, detail };
     }
 
-    async sendSms(number, message, contentTemplateId) {
-        try {
-            const response = await axios.get('https://api.mobilnxt.in/api/push', {
-                params: {
-                    accesskey: this.smsAccessKey,
-                    to: number,
-                    text: message,
-                    from: 'ISHILD',
-                    tid: contentTemplateId,
-                },
-            });
-            console.log('SMS API response:', response.data);
+    async sendSms(
+        number: string,
+        message: string,
+        contentTemplateId: string,
+    ): Promise<string> {
+        const response: AxiosResponse<unknown> = await axios.get(
+            'https://api.mobilnxt.in/api/push',
+            {
+            params: {
+                accesskey: this.smsAccessKey,
+                to: number,
+                text: message,
+                from: 'ISHILD',
+                tid: contentTemplateId,
+            },
+            },
+        );
+        console.log('SMS API response:', response.data);
 
-            if (response.status === 200) {
-                return 'SMS sent successfully';
-            } else {
-                throw new Error('Failed to send SMS');
-            }
-        } catch (error) {
-            throw error;
+        if (response.status === 200) {
+            return 'SMS sent successfully';
         }
+        throw new Error('Failed to send SMS');
     }
 
 
-    async textEmailOrMobiles(data: string[]) {
+    textEmailOrMobiles(data: string[]): Promise<{
+        emails: string[];
+        mobiles: string[];
+    }> {
 
         const result: {
             emails: string[];
@@ -211,15 +280,15 @@ export class HelperService {
             }
         });
 
-        return result;
+        return Promise.resolve(result);
     }
 
 
-    async getLastSixDigits(inputString: string): Promise<string> {
+    getLastSixDigits(inputString: string): Promise<string> {
         if (inputString.length <= 6) {
-            return inputString; // Return the entire input if it has 6 or fewer characters
+            return Promise.resolve(inputString); // Return the entire input if it has 6 or fewer characters
         } else {
-            return inputString.substring(inputString.length - 6); // Return the last six characters
+            return Promise.resolve(inputString.substring(inputString.length - 6)); // Return the last six characters
         }
     }
 

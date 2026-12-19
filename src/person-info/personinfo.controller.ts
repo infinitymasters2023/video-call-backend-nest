@@ -1,22 +1,39 @@
-import { Body, Controller, HttpStatus, Post, HttpCode, UsePipes, ValidationPipe, Get, Param, Query, Headers , OnModuleInit, ForbiddenException, Req, UseGuards } from '@nestjs/common';
+/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-argument */
+import {
+  Body,
+  Controller,
+  Post,
+  Get,
+  Param,
+  Query,
+  Headers,
+  OnModuleInit,
+  ForbiddenException,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 
-import {
-  ApiTags,
-} from '@nestjs/swagger';
+import { ApiTags } from '@nestjs/swagger';
 import { PersonInfoService } from './personinfo.service';
-import { GetServiceCallDTO, SendCustomInviteDTO, SendMeetingDTO, TestWhatsappDto } from './personinfo.dtos';
+import {
+  GetServiceCallDTO,
+  SendCustomInviteDTO,
+  SendMeetingDTO,
+  TestWhatsappDto,
+} from './personinfo.dtos';
 import { HelperService } from 'src/helper/helper.service';
 import { WhatsappService } from 'src/helper/whatsapp.service';
-import { MeetingSchedulerService, ScheduleMeta } from './meeting-scheduler.service';
+import {
+  MeetingSchedulerService,
+  ScheduleMeta,
+} from './meeting-scheduler.service';
 import { MeetingsRepository } from 'src/meeting/meetings.repository';
 import { ScheduledJobsRepository } from 'src/meeting/scheduled-jobs.repository';
 import { AuthService } from 'src/auth/auth.service';
 import { AgentAuthService } from 'src/agent-auth/agent-auth.service';
 import { AgentPortalGuard } from 'src/agent-auth/agent-portal.guard';
 import type { AgentRequest } from 'src/agent-auth/agent-portal.guard';
-
-
 
 @ApiTags('person-info')
 @Controller('person-info')
@@ -30,7 +47,7 @@ export class PersonInfoController implements OnModuleInit {
     private readonly meetingsRepo: MeetingsRepository,
     private readonly jobsRepo: ScheduledJobsRepository,
     private readonly agentAuth: AgentAuthService,
-  ) { }
+  ) {}
 
   private static readonly NOT_SIGNED_IN = {
     statusCode: 401,
@@ -51,7 +68,9 @@ export class PersonInfoController implements OnModuleInit {
     try {
       const record = await this.authService.resolveToken(token);
       if (!record) return null;
-      const email = (this.authService.publicUser(record).email ?? '').trim().toLowerCase();
+      const email = (this.authService.publicUser(record).email ?? '')
+        .trim()
+        .toLowerCase();
       return email || null;
     } catch {
       return null;
@@ -59,10 +78,12 @@ export class PersonInfoController implements OnModuleInit {
   }
 
   /** Does this scheduled job belong to `email`? */
-  private ownsJob(job: { meta?: { hostEmail?: string } } | null | undefined, email: string): boolean {
+  private ownsJob(
+    job: { meta?: { hostEmail?: string } } | null | undefined,
+    email: string,
+  ): boolean {
     return !!job && (job.meta?.hostEmail ?? '').trim().toLowerCase() === email;
   }
-
 
   /**
    * Where an agent's session starts: a link the portal signed (or a token from
@@ -76,11 +97,21 @@ export class PersonInfoController implements OnModuleInit {
   ) {
     const qu = String(dto?.quNumber ?? '').trim();
     const userid = String(dto?.userid ?? '').trim();
-    if (!this.agentAuth.mayOpenServiceCall(headers, { qu, userid, exp: dto?.exp, sig: dto?.sig })) {
+    if (
+      !this.agentAuth.mayOpenServiceCall(headers, {
+        qu,
+        userid,
+        exp: dto?.exp,
+        sig: dto?.sig,
+      })
+    ) {
       throw new ForbiddenException('Open this call from the agent portal.');
     }
 
-    const result: any = await this.personInfoService.serviceCallInfo({ quNumber: qu, userid });
+    const result: any = await this.personInfoService.serviceCallInfo({
+      quNumber: qu,
+      userid,
+    });
     if (!result?.status || !result?.data) return result;
 
     return {
@@ -140,9 +171,7 @@ export class PersonInfoController implements OnModuleInit {
   }
 
   @Get('/meeting_schedule/:scheduleId')
-  async getMeetingScheduleStatus(
-    @Param('scheduleId') scheduleId: string,
-  ) {
+  getMeetingScheduleStatus(@Param('scheduleId') scheduleId: string) {
     const job = this.meetingSchedulerService.getJobStatus(scheduleId);
 
     if (!job) {
@@ -164,30 +193,22 @@ export class PersonInfoController implements OnModuleInit {
     };
   }
 
-  private async dispatchMeetingLink(
-    sendMeetingDto: SendMeetingDTO,
-  ) {
-    const {
-      meetingLink,
-      quNumber,
-      ...otherData
-    } = sendMeetingDto;
+  private async dispatchMeetingLink(sendMeetingDto: SendMeetingDTO) {
+    const { meetingLink, quNumber, ...otherData } = sendMeetingDto;
 
     // =========================
     // GET COMMON DATA
     // =========================
 
-    const commonInfo =
-      await this.personInfoService.getMeetingClaimUserInfo(
-        quNumber ?? '',
-        sendMeetingDto.userEmail ?? '',
-        sendMeetingDto.userMobile ?? '',
-      );
+    const commonInfo = await this.personInfoService.getMeetingClaimUserInfo(
+      quNumber ?? '',
+      sendMeetingDto.userEmail ?? '',
+      sendMeetingDto.userMobile ?? '',
+    );
 
     const claimInfo = commonInfo?.data;
 
     if (!claimInfo) {
-
       return {
         statusCode: 404,
         isSuccess: false,
@@ -202,7 +223,7 @@ export class PersonInfoController implements OnModuleInit {
 
     const sendTo = Object.values(otherData)
       .flat()
-      .filter(value => value !== '');
+      .filter((value) => value !== '');
 
     const { emails, mobiles } =
       await this.helperService.textEmailOrMobiles(sendTo);
@@ -217,17 +238,14 @@ export class PersonInfoController implements OnModuleInit {
     // =========================
 
     if (emails && emails.length > 0) {
-
-      const subject =
-        `Video Call for Processing Claim - Ticket ${claimInfo.TicketNO} , Loan No ${claimInfo.LoanNo} , Product ${claimInfo.productName}, Brand ${claimInfo.brand}`;
+      const subject = `Video Call for Processing Claim - Ticket ${claimInfo.TicketNO} , Loan No ${claimInfo.LoanNo} , Product ${claimInfo.productName}, Brand ${claimInfo.brand}`;
 
       const data = { name: 'Customer' };
 
       await Promise.all(
         emails.map(async (email) => {
-
           const updatedMeetingLink =
-            (email === sendMeetingDto.userEmail)
+            email === sendMeetingDto.userEmail
               ? `${meetingLink}?qu=${quNumber}&userid=${claimInfo.userid}&mode=AGENT`
               : meetingLink;
 
@@ -269,13 +287,12 @@ export class PersonInfoController implements OnModuleInit {
         </div>
         `;
 
-          const emailRes =
-            await this.helperService.sendEmail(
-              template,
-              data,
-              email,
-              subject,
-            );
+          const emailRes = await this.helperService.sendEmail(
+            template,
+            data,
+            email,
+            subject,
+          );
 
           resInputData.push({
             type: email,
@@ -290,46 +307,36 @@ export class PersonInfoController implements OnModuleInit {
     // =========================
 
     if (mobiles && mobiles.length > 0) {
-
       await Promise.all(
         mobiles.map(async (mobile) => {
-
           const mobileMeetingLink =
-            (mobile === sendMeetingDto.userMobile)
+            mobile === sendMeetingDto.userMobile
               ? `${meetingLink}?qu=${quNumber}&userid=${claimInfo.userid}&mode=AGENT`
               : meetingLink;
 
-          const part1 =
-            `Ticket No. ${claimInfo.TicketNO}`;
+          const part1 = `Ticket No. ${claimInfo.TicketNO}`;
 
-          const part2 =
-            mobileMeetingLink;
+          const part2 = mobileMeetingLink;
 
-          const part3 =
-            '123456';
+          const part3 = '123456';
 
-          const part4 =
-            'Customer Care';
+          const part4 = 'Customer Care';
 
-          const part5 =
-            '8447882424';
+          const part5 = '8447882424';
 
-          const part6 =
-            'between 9AM-6PM Mon-Sat excluding holidays';
+          const part6 = 'between 9AM-6PM Mon-Sat excluding holidays';
 
-          const message =
-            `Hi, Pls Join VIDEO CALL ${part1} via link ${part2} ${part3}. Call Infinity ${part4} ${part5} ${part6}`;
+          const message = `Hi, Pls Join VIDEO CALL ${part1} via link ${part2} ${part3}. Call Infinity ${part4} ${part5} ${part6}`;
 
           console.log('Sending SMS to:', mobile);
 
           console.log('Generated message:', message);
 
-          const mobileRes =
-            await this.helperService.sendSms(
-              mobile,
-              message,
-              '1107170365802623901',
-            );
+          const mobileRes = await this.helperService.sendSms(
+            mobile,
+            message,
+            '1107170365802623901',
+          );
 
           resInputData.push({
             type: mobile,
@@ -342,11 +349,10 @@ export class PersonInfoController implements OnModuleInit {
             console.log('Mobile =>', mobile);
             console.log('Meeting Link =>', mobileMeetingLink);
             console.log('======================');
-            const whatsappRes =
-              await this.whatsappService.sendMeetingLink(
-                mobile,
-                mobileMeetingLink ?? '',
-              );
+            const whatsappRes = await this.whatsappService.sendMeetingLink(
+              mobile,
+              mobileMeetingLink ?? '',
+            );
             console.log('WhatsApp Response =>', whatsappRes);
             resInputData.push({
               type: `whatsapp:${mobile}`,
@@ -441,7 +447,10 @@ export class PersonInfoController implements OnModuleInit {
       // added it.
       const REMINDER_LEAD_MS = 10 * 60 * 1000;
       const remindAt = new Date(
-        Math.max(meetingAt.getTime() - REMINDER_LEAD_MS, Date.now() + 60 * 1000),
+        Math.max(
+          meetingAt.getTime() - REMINDER_LEAD_MS,
+          Date.now() + 60 * 1000,
+        ),
       );
 
       const scheduled = this.meetingSchedulerService.scheduleMeeting(
@@ -496,7 +505,9 @@ export class PersonInfoController implements OnModuleInit {
    * Returns the meeting id, or null when the write failed — sending must never
    * be blocked by a logging problem, so callers treat null as "carry on".
    */
-  private async recordInvitedMeeting(dto: SendCustomInviteDTO): Promise<number | null> {
+  private async recordInvitedMeeting(
+    dto: SendCustomInviteDTO,
+  ): Promise<number | null> {
     try {
       let roomId = '';
       try {
@@ -538,12 +549,14 @@ export class PersonInfoController implements OnModuleInit {
       if (meetingId) {
         await this.meetingsRepo.recordParticipants(meetingId, [
           ...(dto.hostEmail
-            ? [{
-                email: dto.hostEmail.trim().toLowerCase(),
-                name: dto.participantName ?? null,
-                role: 'host',
-                channel: 'to',
-              }]
+            ? [
+                {
+                  email: dto.hostEmail.trim().toLowerCase(),
+                  name: dto.participantName ?? null,
+                  role: 'host',
+                  channel: 'to',
+                },
+              ]
             : []),
           ...to.map((email) => ({ email, role: 'guest', channel: 'to' })),
           ...cc.map((email) => ({ email, role: 'guest', channel: 'cc' })),
@@ -565,7 +578,8 @@ export class PersonInfoController implements OnModuleInit {
    */
   async onModuleInit(): Promise<void> {
     await this.meetingSchedulerService.restorePending(
-      (payload) => async () => this.dispatchCustomInvite(payload as SendCustomInviteDTO),
+      (payload) => async () =>
+        this.dispatchCustomInvite(payload as SendCustomInviteDTO),
     );
   }
 
@@ -601,35 +615,38 @@ export class PersonInfoController implements OnModuleInit {
     const data = parsed
       // Belt and braces: the job's own organiser must match too, not just the
       // meeting row it is attached to.
-      .filter(({ payload }) =>
-        !payload.hostEmail || String(payload.hostEmail).toLowerCase() === hostEmail)
+      .filter(
+        ({ payload }) =>
+          !payload.hostEmail ||
+          String(payload.hostEmail).toLowerCase() === hostEmail,
+      )
       .map(({ r, payload }) => {
-      return {
-        scheduleId: r.ScheduleGuid,
-        // The stored RunAt is the reminder; people care about the meeting.
-        runAt: payload.meetingAt ?? r.RunAt,
-        reminderAt: r.RunAt,
-        createdAt: r.CreatedDate,
-        status: r.Status,
-        completedAt: r.CompletedAt,
-        error: r.LastError,
-        meta: {
-          uid: r.CalendarUID,
-          meetingLink: r.MeetingLink,
-          title: r.Title,
-          hostName: r.HostName,
-          hostEmail: r.HostEmail,
-          emails: payload.emails ?? [],
-          durationMinutes: r.DurationMinutes,
-          // Only the payload knows the guests have already been emailed; the
-          // row's own status stays 'scheduled' until the reminder fires.
-          invitedAt: payload.invitedAt ?? null,
-          // The organiser's host link, with the room's host key, so they can
-          // start as host from another device. Owner-only by the filter above.
-          hostLink: payload.hostLink ?? null,
-        },
-      };
-    });
+        return {
+          scheduleId: r.ScheduleGuid,
+          // The stored RunAt is the reminder; people care about the meeting.
+          runAt: payload.meetingAt ?? r.RunAt,
+          reminderAt: r.RunAt,
+          createdAt: r.CreatedDate,
+          status: r.Status,
+          completedAt: r.CompletedAt,
+          error: r.LastError,
+          meta: {
+            uid: r.CalendarUID,
+            meetingLink: r.MeetingLink,
+            title: r.Title,
+            hostName: r.HostName,
+            hostEmail: r.HostEmail,
+            emails: payload.emails ?? [],
+            durationMinutes: r.DurationMinutes,
+            // Only the payload knows the guests have already been emailed; the
+            // row's own status stays 'scheduled' until the reminder fires.
+            invitedAt: payload.invitedAt ?? null,
+            // The organiser's host link, with the room's host key, so they can
+            // start as host from another device. Owner-only by the filter above.
+            hostLink: payload.hostLink ?? null,
+          },
+        };
+      });
 
     // Anything this process queued but could not persist (no room id on the
     // link) would otherwise be invisible, so fold it in.
@@ -667,13 +684,28 @@ export class PersonInfoController implements OnModuleInit {
     const runAt = new Date(body?.newTime ?? '');
 
     if (!scheduleId) {
-      return { statusCode: 400, isSuccess: false, message: 'scheduleId is required', data: null };
+      return {
+        statusCode: 400,
+        isSuccess: false,
+        message: 'scheduleId is required',
+        data: null,
+      };
     }
     if (Number.isNaN(runAt.getTime())) {
-      return { statusCode: 400, isSuccess: false, message: 'Invalid newTime', data: null };
+      return {
+        statusCode: 400,
+        isSuccess: false,
+        message: 'Invalid newTime',
+        data: null,
+      };
     }
     if (runAt.getTime() <= Date.now()) {
-      return { statusCode: 400, isSuccess: false, message: 'Please select a future date and time.', data: null };
+      return {
+        statusCode: 400,
+        isSuccess: false,
+        message: 'Please select a future date and time.',
+        data: null,
+      };
     }
 
     // The meeting's details: from the live timer if this process has it,
@@ -687,14 +719,23 @@ export class PersonInfoController implements OnModuleInit {
       if (row) {
         storedStatus = row.Status;
         try {
-          meta = { ...(row.Payload ? JSON.parse(row.Payload) : {}), meetingId: row.MeetingID };
+          meta = {
+            ...(row.Payload ? JSON.parse(row.Payload) : {}),
+            meetingId: row.MeetingID,
+          };
         } catch {
           meta = { meetingId: row.MeetingID };
         }
       }
     }
     if (!meta) {
-      return { statusCode: 404, isSuccess: false, message: 'This scheduled meeting could not be found. It may have been cancelled.', data: null };
+      return {
+        statusCode: 404,
+        isSuccess: false,
+        message:
+          'This scheduled meeting could not be found. It may have been cancelled.',
+        data: null,
+      };
     }
 
     // The user picks the meeting's new time; the job itself is a reminder, so
@@ -737,7 +778,9 @@ export class PersonInfoController implements OnModuleInit {
       };
     }
     // Saves the new meeting time with the row, so the list shows it.
-    this.meetingSchedulerService.updateMeta(scheduleId, { meetingAt: nextMeta.meetingAt });
+    this.meetingSchedulerService.updateMeta(scheduleId, {
+      meetingAt: nextMeta.meetingAt,
+    });
 
     let notified = false;
     if (body?.notify !== false) {
@@ -765,12 +808,23 @@ export class PersonInfoController implements OnModuleInit {
 
     const scheduleId = (body?.scheduleId ?? '').trim();
     if (!scheduleId) {
-      return { statusCode: 400, isSuccess: false, message: 'scheduleId is required', data: null };
+      return {
+        statusCode: 400,
+        isSuccess: false,
+        message: 'scheduleId is required',
+        data: null,
+      };
     }
 
     const job = this.meetingSchedulerService.getJobStatus(scheduleId);
     if (!job) {
-      return { statusCode: 404, isSuccess: false, message: 'This scheduled meeting could not be found. It may have been cancelled.', data: null };
+      return {
+        statusCode: 404,
+        isSuccess: false,
+        message:
+          'This scheduled meeting could not be found. It may have been cancelled.',
+        data: null,
+      };
     }
 
     const stopped = this.meetingSchedulerService.cancel(scheduleId);
@@ -822,7 +876,12 @@ export class PersonInfoController implements OnModuleInit {
       ),
     );
     if (recipients.length === 0) {
-      return { statusCode: 200, isSuccess: false, message: 'No recipients', data: null };
+      return {
+        statusCode: 200,
+        isSuccess: false,
+        message: 'No recipients',
+        data: null,
+      };
     }
 
     const hostName = dto.participantName?.trim() || 'Host';
@@ -920,7 +979,9 @@ export class PersonInfoController implements OnModuleInit {
     const ics = this.buildMeetingIcs({
       start,
       durationMinutes:
-        meta.durationMinutes && meta.durationMinutes > 0 ? meta.durationMinutes : 60,
+        meta.durationMinutes && meta.durationMinutes > 0
+          ? meta.durationMinutes
+          : 60,
       summary: title,
       description: cancelled
         ? 'This meeting has been cancelled.'
@@ -941,7 +1002,11 @@ export class PersonInfoController implements OnModuleInit {
         recipients.join(', '),
         cancelled ? `Cancelled: ${title}` : `Updated: ${title}`,
         undefined,
-        { method, filename: cancelled ? 'cancel.ics' : 'invite.ics', content: ics },
+        {
+          method,
+          filename: cancelled ? 'cancel.ics' : 'invite.ics',
+          content: ics,
+        },
       );
       return res === 'Email sent successfully';
     } catch {
@@ -1016,8 +1081,7 @@ export class PersonInfoController implements OnModuleInit {
     `;
 
     let icalEvent:
-      | { method: string; filename: string; content: string }
-      | undefined;
+      { method: string; filename: string; content: string } | undefined;
     const whenSource = dto.meetingTime || dto.scheduleAt;
     if (whenSource) {
       const start = new Date(whenSource);
@@ -1052,9 +1116,7 @@ export class PersonInfoController implements OnModuleInit {
     );
   }
 
-  private async dispatchCustomInvite(
-    dto: SendCustomInviteDTO,
-  ) {
+  private async dispatchCustomInvite(dto: SendCustomInviteDTO) {
     const { meetingLink, participantName, subject, message, title } = dto;
 
     // Normalise + validate emails (drop blanks / non-emails / duplicates).
@@ -1096,20 +1158,6 @@ export class PersonInfoController implements OnModuleInit {
       (title?.trim()
         ? `Invitation: ${title.trim()}`
         : `${inviterName} has invited you to a video meeting`);
-
-    // Whatever the caller typed is placed in HTML that sendEmail also compiles
-    // as a Handlebars template: escape the HTML specials, and the braces so a
-    // `{{` in a message can't be read as template syntax.
-    const esc = (value: string) =>
-      value
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;')
-        .replace(/\{/g, '&#123;')
-        .replace(/\}/g, '&#125;');
-    const inviterHtml = esc(inviterName);
 
     const titleBlock = title?.trim()
       ? `<p style="margin:0 0 8px"><strong>Meeting:</strong> ${this.html(title.trim())}</p>`
@@ -1160,8 +1208,7 @@ export class PersonInfoController implements OnModuleInit {
 
     // Build a calendar event (.ics) so Google / Apple / Outlook auto-add it.
     let icalEvent:
-      | { method: string; filename: string; content: string }
-      | undefined;
+      { method: string; filename: string; content: string } | undefined;
     if (whenSource) {
       const start = new Date(whenSource);
       if (!Number.isNaN(start.getTime())) {
@@ -1197,8 +1244,9 @@ export class PersonInfoController implements OnModuleInit {
     // failed send has to be caught here — it used to be reported as success.
     // One message goes to everyone, so when it fails nobody got it.
     if (emailRes !== 'Email sent successfully') {
-      console.error('Invite email was not sent', emailRes);
-      const rejectedRaw = (emailRes as { rejected?: unknown } | undefined)?.rejected;
+      console.error('Invite email was not sent');
+      const rejectedRaw = (emailRes as { rejected?: unknown } | undefined)
+        ?.rejected;
       const rejected = Array.isArray(rejectedRaw)
         ? rejectedRaw.map((r) => String(r).trim().toLowerCase())
         : [];
@@ -1216,8 +1264,16 @@ export class PersonInfoController implements OnModuleInit {
             ? `The invite email could not be sent to ${notSent[0]}. Please try again.`
             : `The invite email could not be sent to ${notSent.length} recipients. Please try again.`,
         data: [
-          ...emails.map((e) => ({ type: 'to', recipients: [e], isSuccess: failureFor(e) })),
-          ...cc.map((e) => ({ type: 'cc', recipients: [e], isSuccess: failureFor(e) })),
+          ...emails.map((e) => ({
+            type: 'to',
+            recipients: [e],
+            isSuccess: failureFor(e),
+          })),
+          ...cc.map((e) => ({
+            type: 'cc',
+            recipients: [e],
+            isSuccess: failureFor(e),
+          })),
         ],
       };
     }
@@ -1230,7 +1286,9 @@ export class PersonInfoController implements OnModuleInit {
         : 'Invitations sent successfully.',
       data: [
         { type: 'to', recipients: emails, isSuccess: emailRes },
-        ...(cc.length ? [{ type: 'cc', recipients: cc, isSuccess: emailRes }] : []),
+        ...(cc.length
+          ? [{ type: 'cc', recipients: cc, isSuccess: emailRes }]
+          : []),
       ],
     };
   }
@@ -1256,7 +1314,10 @@ export class PersonInfoController implements OnModuleInit {
    * falls back to the in-memory counter when the column is not there yet or the
    * link carries no room id.
    */
-  private async calendarSequence(meetingLink?: string, uid?: string): Promise<number> {
+  private async calendarSequence(
+    meetingLink?: string,
+    uid?: string,
+  ): Promise<number> {
     const roomId = this.roomIdOf(meetingLink);
     if (roomId) {
       const stored = await this.meetingsRepo.currentCalendarSequence(roomId);
@@ -1268,7 +1329,10 @@ export class PersonInfoController implements OnModuleInit {
   }
 
   /** Advance the SEQUENCE for a meeting and return the new value. */
-  private async bumpCalendarSequence(meetingLink?: string, uid?: string): Promise<number> {
+  private async bumpCalendarSequence(
+    meetingLink?: string,
+    uid?: string,
+  ): Promise<number> {
     const roomId = this.roomIdOf(meetingLink);
     if (roomId) {
       const next = await this.meetingsRepo.nextCalendarSequence(roomId);
@@ -1305,7 +1369,10 @@ export class PersonInfoController implements OnModuleInit {
     }
     const key =
       roomId ||
-      createHash('sha1').update(meetingLink || 'infymeet').digest('hex').slice(0, 24);
+      createHash('sha1')
+        .update(meetingLink || 'infymeet')
+        .digest('hex')
+        .slice(0, 24);
     return `infymeet-${key}@infymeet`;
   }
 
@@ -1338,7 +1405,9 @@ export class PersonInfoController implements OnModuleInit {
         .replace(/,/g, '\\,')
         .replace(/\r?\n/g, '\\n');
 
-    const end = new Date(opts.start.getTime() + opts.durationMinutes * 60 * 1000);
+    const end = new Date(
+      opts.start.getTime() + opts.durationMinutes * 60 * 1000,
+    );
     const uid = opts.uid || `${randomUUID()}@infymeet`;
     const method = opts.method ?? 'REQUEST';
     const sequence = Number.isFinite(opts.sequence) ? Number(opts.sequence) : 0;
@@ -1388,12 +1457,12 @@ export class PersonInfoController implements OnModuleInit {
   }
 
   @Post('/test-whatsapp')
-  async testWhatsapp(
-    @Body() body: TestWhatsappDto,
-  ) {
+  async testWhatsapp(@Body() body: TestWhatsappDto) {
     // A test hook that messages any number at the company's expense. Off
     // unless a test server explicitly turns it on.
-    if (String(process.env.ENABLE_TEST_ENDPOINTS ?? '').toLowerCase() !== 'true') {
+    if (
+      String(process.env.ENABLE_TEST_ENDPOINTS ?? '').toLowerCase() !== 'true'
+    ) {
       return { success: false, error: 'Not found' };
     }
     if (!body?.mobile) {
@@ -1403,12 +1472,10 @@ export class PersonInfoController implements OnModuleInit {
       };
     }
     try {
-      const meetingLink =
-        `https://meetings.infyshield.com/test/${Date.now()}`;
-
+      const meetingLink = `https://meetings.infyshield.com/test/${Date.now()}`;
 
       const response = await this.whatsappService.sendMeetingLink(
-        body.mobile as string,
+        body.mobile,
         meetingLink,
       );
 
@@ -1418,12 +1485,14 @@ export class PersonInfoController implements OnModuleInit {
         meetingLink,
         response,
       };
-
-
     } catch (error) {
+      const err = error as {
+        response?: { data?: unknown };
+        message?: string;
+      };
       return {
         success: false,
-        error: (error as any)?.response?.data || (error as Error)?.message,
+        error: err.response?.data ?? err.message,
       };
     }
   }
@@ -1431,19 +1500,14 @@ export class PersonInfoController implements OnModuleInit {
   @UseGuards(AgentPortalGuard)
   @Get('customer-info')
   async getCustomerInfoByTicketNo(
-
     @Query('ticketNo')
     ticketNo: string,
 
     @Req() req: AgentRequest,
-
   ) {
     this.agentAuth.assertTicket(req.agentAccess, ticketNo);
 
-    return await this.personInfoService
-      .getCustomerInfoByTicketNo(
-        ticketNo,
-      );
+    return await this.personInfoService.getCustomerInfoByTicketNo(ticketNo);
   }
 
   @UseGuards(AgentPortalGuard)
@@ -1454,14 +1518,13 @@ export class PersonInfoController implements OnModuleInit {
     @Req() req: AgentRequest,
   ) {
     this.agentAuth.assertTicket(req.agentAccess, ticketNo);
-    return this.personInfoService.getAssignedTechniciansByTicketNo(
-      ticketNo,
-    );
+    return this.personInfoService.getAssignedTechniciansByTicketNo(ticketNo);
   }
   @UseGuards(AgentPortalGuard)
   @Post('video-call-request')
   async createVideoCall(
-    @Body() payload: {
+    @Body()
+    payload: {
       ticketNo: string;
       roomId: string;
       callerId: string;
@@ -1473,9 +1536,7 @@ export class PersonInfoController implements OnModuleInit {
     @Req() req: AgentRequest,
   ) {
     this.agentAuth.assertTicket(req.agentAccess, payload?.ticketNo);
-    return this.personInfoService.createVideoCall(
-      payload,
-    );
+    return this.personInfoService.createVideoCall(payload);
   }
   @Get('user')
   async getUserByEmailOrMobile(
@@ -1487,36 +1548,50 @@ export class PersonInfoController implements OnModuleInit {
     // Looking someone up by email or mobile is for the portal's server (shared
     // key). Anyone else gets only their own record, from their login token.
     const access = this.agentAuth.access(headers);
-    const mayLookUpOthers = access?.kind === 'open' || access?.kind === 'server';
+    const mayLookUpOthers =
+      access?.kind === 'open' || access?.kind === 'server';
 
-    let resolvedEmail = mayLookUpOthers ? email?.trim() || undefined : undefined
-    let resolvedMobile = mayLookUpOthers ? mobile?.trim() || undefined : undefined
+    let resolvedEmail = mayLookUpOthers
+      ? email?.trim() || undefined
+      : undefined;
+    let resolvedMobile = mayLookUpOthers
+      ? mobile?.trim() || undefined
+      : undefined;
 
     if (!mayLookUpOthers && !authorization?.startsWith('Bearer ')) {
       throw new ForbiddenException('Sign in to see your profile.');
     }
 
-    if (!resolvedEmail && !resolvedMobile && authorization?.startsWith('Bearer ')) {
+    if (
+      !resolvedEmail &&
+      !resolvedMobile &&
+      authorization?.startsWith('Bearer ')
+    ) {
       try {
-        const payload = await this.authService.verifyToken(authorization.slice(7).trim())
-        const p = payload as Record<string, unknown>
+        const payload = await this.authService.verifyToken(
+          authorization.slice(7).trim(),
+        );
+        const p = payload as Record<string, unknown>;
         resolvedEmail =
           (typeof p.email === 'string' && p.email) ||
           (typeof p.Email === 'string' && p.Email) ||
-          undefined
+          undefined;
         resolvedMobile =
           (typeof p.mobile === 'string' && p.mobile) ||
           (typeof p.Mobile === 'string' && p.Mobile) ||
-          undefined
+          undefined;
       } catch {
         return {
           status: false,
           data: [],
           message: 'Invalid or expired token.',
-        }
+        };
       }
     }
 
-    return this.personInfoService.getUserByEmailOrMobile(resolvedEmail, resolvedMobile);
+    return this.personInfoService.getUserByEmailOrMobile(
+      resolvedEmail,
+      resolvedMobile,
+    );
   }
 }

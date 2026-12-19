@@ -15,8 +15,12 @@ import { AgentAuthModule } from './agent-auth/agent-auth.module';
 import { AiSummaryModule } from './ai-summary/ai-summary.module';
 @Module({
   imports: [
-    // .env.local (developer machine only, never deployed) overrides .env.
-    ConfigModule.forRoot({ isGlobal: true, envFilePath: ['.env.local', '.env'] }),
+    // Production settings win when present; local-only values are a fallback
+    // for development and cannot override a deployed .env.production.
+    ConfigModule.forRoot({
+      isGlobal: true,
+      envFilePath: ['.env.production', '.env.local', '.env'],
+    }),
     DatabaseModule,
     AgentAuthModule,
     AuthModule,
@@ -25,8 +29,9 @@ import { AiSummaryModule } from './ai-summary/ai-summary.module';
     MediaModule,
     PersonInfoModule,
     MeetingModule,
-    AiSummaryModule],
+    AiSummaryModule,
+  ],
   controllers: [AppController, RoomController],
   providers: [AppService, SignalingGateway],
 })
-export class AppModule { }
+export class AppModule {}

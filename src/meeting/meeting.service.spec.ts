@@ -3,7 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { AuthService } from 'src/auth/auth.service';
 import { MeetingService } from './meeting.service';
 import { MeetingsRepository } from './meetings.repository';
-import { AuthService } from '../auth/auth.service';
+import { RoomKeysService } from './room-keys.service';
 
 describe('MeetingService', () => {
   let service: MeetingService;
@@ -15,8 +15,18 @@ describe('MeetingService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MeetingService,
-        { provide: MeetingsRepository, useValue: {} },
-        { provide: AuthService, useValue: {} },
+        RoomKeysService,
+        { provide: MeetingsRepository, useValue: repo },
+        { provide: AuthService, useValue: auth },
+        {
+          provide: ConfigService,
+          useValue: {
+            get: (key: string) =>
+              key === 'ROOM_KEY_SECRET'
+                ? 'test-room-key-secret-that-is-long-enough'
+                : undefined,
+          },
+        },
       ],
     }).compile();
 
