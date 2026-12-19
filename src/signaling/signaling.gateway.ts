@@ -117,6 +117,23 @@ export class SignalingGateway implements OnGatewayDisconnect {
   >();
 
   /**
+   * Host page unloading (refresh or tab close — the browser can't tell us
+   * which). Instead of ending the meeting at once, wait this long for the host
+   * to come back; a refresh rejoins within seconds, a closed tab never does.
+   */
+  private static readonly HOST_GRACE_MS = 45_000;
+  private hostGraceTimers = new Map<string, NodeJS.Timeout>();
+
+  private cancelHostGrace(roomId: string) {
+    const t = this.hostGraceTimers.get(roomId);
+    if (t) {
+      clearTimeout(t);
+      this.hostGraceTimers.delete(roomId);
+      console.log(`↩️ Host back in ${roomId} — meeting continues`);
+    }
+  }
+
+  /**
    * The rules the host last broadcast for a room, or null if they never sent
    * any. They live on the admin's own socket, so a room with no admin present
    * has no policy — and every caller below must then fall back to the
@@ -349,7 +366,9 @@ export class SignalingGateway implements OnGatewayDisconnect {
       client.emit('pending-knocks', { requests });
     }
 
-    console.log(`✅ ${userName} joined ${roomId} (${mode}) | admin=${isAdmin}`);
+    if (isAdmin) this.cancelHostGrace(roomId);
+
+    console.log(`✅ ${userName} joined ${roomId} (${mode ?? 'video'}) | admin=${!!isAdmin}`);
 
     // Tell the joiner who is already in the room
     if (existingRoom) {
@@ -613,6 +632,44 @@ export class SignalingGateway implements OnGatewayDisconnect {
     const payload = { roomId, reason: 'admin-ended' };
     this.server.in(roomId).emit('meeting-ended', payload);
     console.log(`🛑 Admin ended meeting in ${roomId}`);
+  }
+
+  // =========================
+  // HOST PAGE UNLOADING (refresh or tab close)
+  // =========================
+  @SubscribeMessage('host-unloading')
+  handleHostUnloading(@ConnectedSocket() client: Socket) {
+    (client as any).unloading = true;
+    if (!(client as any).isAdmin) return;
+    (client as any).endOnDisconnect = true;
+  }
+
+  /** Any page about to unload (refresh or close) says so first. */
+  @SubscribeMessage('client-unloading')
+  handleClientUnloading(@ConnectedSocket() client: Socket) {
+    (client as any).unloading = true;
+  }
+
+  /**
+   * A page back from a refresh names its previous socket. If that socket is
+   * still hanging around (its close never arrived), drop it now so the room
+   * sees "left" then "joined" immediately rather than a frozen tile until the
+   * ping timeout. Only a socket that itself announced it was unloading, in the
+   * same room, can be dropped — nobody can kick a live participant this way.
+   */
+  @SubscribeMessage('replace-stale')
+  handleReplaceStale(
+    @MessageBody() data: { roomId?: string; oldId?: string },
+    @ConnectedSocket() client: Socket,
+  ) {
+    const oldId = data?.oldId;
+    if (!oldId || oldId === client.id) return;
+    const old = this.server.sockets.sockets.get(oldId);
+    if (!old) return;
+    if (!(old as any).unloading) return;
+    if (data?.roomId && (old as any).roomId !== data.roomId) return;
+    console.log(`♻️ Dropping stale socket ${oldId} (${(old as any).userName}) replaced by ${client.id}`);
+    old.disconnect(true);
   }
 
   // =========================
@@ -1085,6 +1142,21 @@ export class SignalingGateway implements OnGatewayDisconnect {
         socketId: client.id,
       });
       console.log(`❌ ${userName} left room ${roomId}`);
+
+      // The host's page went away (refresh or closed tab). End the meeting
+      // only if no host is back after the grace period.
+      if ((client as any).isAdmin && (client as any).endOnDisconnect
+        && this.getAdminsInRoom(roomId).length === 0
+        && !this.hostGraceTimers.has(roomId)) {
+        const timer = setTimeout(() => {
+          this.hostGraceTimers.delete(roomId);
+          if (this.getAdminsInRoom(roomId).length > 0) return;
+          this.server.in(roomId).emit('meeting-ended', { roomId, reason: 'host-left' });
+          console.log(`🛑 Host did not return to ${roomId} — meeting ended`);
+        }, SignalingGateway.HOST_GRACE_MS);
+        this.hostGraceTimers.set(roomId, timer);
+        console.log(`⏳ Host page unloaded in ${roomId} — waiting ${SignalingGateway.HOST_GRACE_MS / 1000}s for them to return`);
+      }
     }
   }
 }

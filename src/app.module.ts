@@ -15,10 +15,8 @@ import { AgentAuthModule } from './agent-auth/agent-auth.module';
 import { AiSummaryModule } from './ai-summary/ai-summary.module';
 @Module({
   imports: [
-    // .env.production wins where both exist (that is the file the deploy notes
-    // tell the server to use); a dev machine with only .env is unaffected.
-    // Real environment variables override both.
-    ConfigModule.forRoot({ isGlobal: true, envFilePath: ['.env.production', '.env'] }),
+    // .env.local (developer machine only, never deployed) overrides .env.
+    ConfigModule.forRoot({ isGlobal: true, envFilePath: ['.env.local', '.env'] }),
     DatabaseModule,
     AgentAuthModule,
     AuthModule,

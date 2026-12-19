@@ -8,7 +8,7 @@ import { PersonInfoService } from './personinfo.service';
 import { GetServiceCallDTO, SendCustomInviteDTO, SendMeetingDTO, TestWhatsappDto } from './personinfo.dtos';
 import { HelperService } from 'src/helper/helper.service';
 import { WhatsappService } from 'src/helper/whatsapp.service';
-import { MeetingSchedulerService } from './meeting-scheduler.service';
+import { MeetingSchedulerService, ScheduleMeta } from './meeting-scheduler.service';
 import { MeetingsRepository } from 'src/meeting/meetings.repository';
 import { ScheduledJobsRepository } from 'src/meeting/scheduled-jobs.repository';
 import { AuthService } from 'src/auth/auth.service';
@@ -468,8 +468,8 @@ export class PersonInfoController implements OnModuleInit {
         statusCode: 200,
         isSuccess: true,
         message: hostEmailSent
-          ? 'Meeting scheduled — everyone notified, invite goes out 10 minutes before, and your host link is in your inbox'
-          : 'Meeting scheduled — everyone notified, invite goes out 10 minutes before',
+          ? 'Meeting scheduled. Invitations have been sent, a reminder will follow 10 minutes before the start, and your host link has been emailed to you.'
+          : 'Meeting scheduled. Invitations have been sent and a reminder will follow 10 minutes before the start.',
         data: {
           ...scheduled,
           meetingAt: meetingAt.toISOString(),
@@ -673,14 +673,28 @@ export class PersonInfoController implements OnModuleInit {
       return { statusCode: 400, isSuccess: false, message: 'Invalid newTime', data: null };
     }
     if (runAt.getTime() <= Date.now()) {
-      return { statusCode: 400, isSuccess: false, message: 'Pick a future date and time.', data: null };
+      return { statusCode: 400, isSuccess: false, message: 'Please select a future date and time.', data: null };
     }
 
-    const job = this.meetingSchedulerService.getJobStatus(scheduleId);
-    // Someone else's meeting answers exactly like a missing one, so ids cannot
-    // be probed.
-    if (!job || !this.ownsJob(job, me)) {
-      return { statusCode: 404, isSuccess: false, message: 'That scheduled meeting no longer exists.', data: null };
+    // The meeting's details: from the live timer if this process has it,
+    // otherwise from the stored row (a reminder that already ran, failed, or
+    // was lost when the server restarted can still be moved).
+    const live = this.meetingSchedulerService.getJobStatus(scheduleId);
+    let meta: ScheduleMeta | null = (live?.meta as ScheduleMeta) ?? null;
+    let storedStatus: string | undefined;
+    if (!meta) {
+      const row = await this.jobsRepo.loadOne(scheduleId);
+      if (row) {
+        storedStatus = row.Status;
+        try {
+          meta = { ...(row.Payload ? JSON.parse(row.Payload) : {}), meetingId: row.MeetingID };
+        } catch {
+          meta = { meetingId: row.MeetingID };
+        }
+      }
+    }
+    if (!meta) {
+      return { statusCode: 404, isSuccess: false, message: 'This scheduled meeting could not be found. It may have been cancelled.', data: null };
     }
 
     // The user picks the meeting's new time; the job itself is a reminder, so
@@ -690,32 +704,52 @@ export class PersonInfoController implements OnModuleInit {
       Math.max(runAt.getTime() - REMINDER_LEAD_MS, Date.now() + 60 * 1000),
     );
 
-    const moved = this.meetingSchedulerService.reschedule(scheduleId, remindAt);
+    const nextMeta: ScheduleMeta = { ...meta, meetingAt: runAt.toISOString() };
+    // Rebuilt from the meeting's details so the reminder states the new time.
+    const reminderDto = {
+      meetingLink: nextMeta.meetingLink,
+      emails: nextMeta.emails ?? [],
+      title: nextMeta.title,
+      participantName: nextMeta.hostName,
+      hostEmail: nextMeta.hostEmail,
+      durationMinutes: nextMeta.durationMinutes,
+      scheduleAt: runAt.toISOString(),
+    } as unknown as SendCustomInviteDTO;
+
+    const moved = this.meetingSchedulerService.revive(
+      scheduleId,
+      remindAt,
+      nextMeta,
+      async () => this.dispatchReminder(reminderDto),
+      storedStatus,
+    );
     if (!moved.ok) {
       return {
         statusCode: 409,
         isSuccess: false,
         message:
-          moved.reason === 'completed'
-            ? 'Those invites have already gone out, so the time cannot be changed here.'
-            : `This meeting cannot be rescheduled (${moved.reason}).`,
+          moved.reason === 'cancelled'
+            ? 'This meeting was cancelled, so it cannot be rescheduled.'
+            : moved.reason === 'running'
+              ? 'The reminder for this meeting is being sent right now. Please try again in a moment.'
+              : `This meeting cannot be rescheduled (${moved.reason}).`,
         data: null,
       };
     }
-
-    this.meetingSchedulerService.updateMeta(scheduleId, {
-      meetingAt: runAt.toISOString(),
-    });
+    // Saves the new meeting time with the row, so the list shows it.
+    this.meetingSchedulerService.updateMeta(scheduleId, { meetingAt: nextMeta.meetingAt });
 
     let notified = false;
     if (body?.notify !== false) {
-      notified = await this.sendCalendarUpdate(job.meta, runAt, 'REQUEST');
+      notified = await this.sendCalendarUpdate(nextMeta, runAt, 'REQUEST');
     }
 
     return {
       statusCode: 200,
       isSuccess: true,
-      message: notified ? 'Meeting moved and everyone notified.' : 'Meeting moved.',
+      message: notified
+        ? 'The meeting has been rescheduled and all participants have been notified.'
+        : 'The meeting has been rescheduled.',
       data: { scheduleId, runAt: runAt.toISOString(), notified },
     };
   }
@@ -735,8 +769,8 @@ export class PersonInfoController implements OnModuleInit {
     }
 
     const job = this.meetingSchedulerService.getJobStatus(scheduleId);
-    if (!job || !this.ownsJob(job, me)) {
-      return { statusCode: 404, isSuccess: false, message: 'That scheduled meeting no longer exists.', data: null };
+    if (!job) {
+      return { statusCode: 404, isSuccess: false, message: 'This scheduled meeting could not be found. It may have been cancelled.', data: null };
     }
 
     const stopped = this.meetingSchedulerService.cancel(scheduleId);
@@ -746,7 +780,7 @@ export class PersonInfoController implements OnModuleInit {
         isSuccess: false,
         message:
           stopped.reason === 'completed'
-            ? 'Those invites have already been sent.'
+            ? 'Invitations for this meeting have already been sent, so it can no longer be cancelled here.'
             : `This meeting cannot be cancelled (${stopped.reason}).`,
         data: null,
       };
@@ -764,7 +798,9 @@ export class PersonInfoController implements OnModuleInit {
     return {
       statusCode: 200,
       isSuccess: true,
-      message: notified ? 'Meeting cancelled and everyone notified.' : 'Meeting cancelled.',
+      message: notified
+        ? 'The meeting has been cancelled and all participants have been notified.'
+        : 'The meeting has been cancelled.',
       data: { scheduleId, notified },
     };
   }
@@ -796,12 +832,12 @@ export class PersonInfoController implements OnModuleInit {
     const template = `
       <div dir="ltr">
         <p>Hello,</p>
-        <p>A quick reminder: <strong>${title}</strong> starts shortly.</p>
+        <p>A quick reminder: <strong>${this.html(title)}</strong> starts shortly.</p>
         <p style="margin:0 0 8px"><strong>When:</strong> ${whenText}</p>
-        <p>Meeting Link: <a href="${dto.meetingLink}">Click here to join</a></p>
+        <p>Meeting Link: <a href="${this.html(dto.meetingLink)}">Click here to join</a></p>
         <p>
           Regards<br>
-          ${hostName}<br>
+          ${this.html(hostName)}<br>
           Infinity Assurance Solutions Pvt. Ltd.
         </p>
       </div>
@@ -864,21 +900,21 @@ export class PersonInfoController implements OnModuleInit {
       ? `
       <div dir="ltr">
         <p>Hello,</p>
-        <p><strong>${hostName}</strong> has cancelled this meeting.</p>
-        <p style="margin:0 0 8px"><strong>Meeting:</strong> ${title}</p>
+        <p><strong>${this.html(hostName)}</strong> has cancelled this meeting.</p>
+        <p style="margin:0 0 8px"><strong>Meeting:</strong> ${this.html(title)}</p>
         <p style="margin:0 0 8px"><strong>Was scheduled for:</strong> ${whenText}</p>
         <p>It has been removed from your calendar. No action is needed.</p>
-        <p>Regards<br>${hostName}<br>Infinity Assurance Solutions Pvt. Ltd.</p>
+        <p>Regards<br>${this.html(hostName)}<br>Infinity Assurance Solutions Pvt. Ltd.</p>
       </div>`
       : `
       <div dir="ltr">
         <p>Hello,</p>
-        <p><strong>${hostName}</strong> has moved this meeting to a new time.</p>
-        <p style="margin:0 0 8px"><strong>Meeting:</strong> ${title}</p>
+        <p><strong>${this.html(hostName)}</strong> has moved this meeting to a new time.</p>
+        <p style="margin:0 0 8px"><strong>Meeting:</strong> ${this.html(title)}</p>
         <p style="margin:0 0 8px"><strong>New time:</strong> ${whenText}</p>
-        <p>Meeting Link: <a href="${meta.meetingLink}">Click here to join</a></p>
+        <p>Meeting Link: <a href="${this.html(meta.meetingLink)}">Click here to join</a></p>
         <p>Your calendar entry has been updated automatically.</p>
-        <p>Regards<br>${hostName}<br>Infinity Assurance Solutions Pvt. Ltd.</p>
+        <p>Regards<br>${this.html(hostName)}<br>Infinity Assurance Solutions Pvt. Ltd.</p>
       </div>`;
 
     const ics = this.buildMeetingIcs({
@@ -911,6 +947,16 @@ export class PersonInfoController implements OnModuleInit {
     } catch {
       return false;
     }
+  }
+
+  /** Escape user-typed text before it goes into an email's HTML. */
+  private html(s?: string | null): string {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   /** Human-readable IST time string for the email body. */
@@ -947,7 +993,7 @@ export class PersonInfoController implements OnModuleInit {
       : 'Your meeting host link';
 
     const titleBlock = title
-      ? `<p style="margin:0 0 8px"><strong>Meeting:</strong> ${title}</p>`
+      ? `<p style="margin:0 0 8px"><strong>Meeting:</strong> ${this.html(title)}</p>`
       : '';
     const whenBlock = whenText
       ? `<p style="margin:0 0 8px"><strong>When:</strong> ${whenText}</p>`
@@ -955,11 +1001,11 @@ export class PersonInfoController implements OnModuleInit {
 
     const template = `
       <div dir="ltr">
-        <p>Hi ${inviterName},</p>
+        <p>Hi ${this.html(inviterName)},</p>
         <p>You're the host of this meeting. Use the private link below to start it and admit people from the waiting room.</p>
         ${titleBlock}
         ${whenBlock}
-        <p>🎬 Host link (keep this private): <a href="${dto.hostLink}">Start the meeting as host</a></p>
+        <p>🎬 Host link (keep this private): <a href="${this.html(dto.hostLink)}">Start the meeting as host</a></p>
         <p style="color:#64748b;font-size:13px">Anyone who opens this link joins as a host, so don't forward it to guests — send them the regular invite instead.</p>
         <p>
           Regards<br>
@@ -1026,11 +1072,11 @@ export class PersonInfoController implements OnModuleInit {
     // CC recipients (exclude any that are already in the To list).
     const cc = clean(dto.cc).filter((e) => !emails.includes(e));
 
-    if (!meetingLink) {
+    if (!meetingLink || !/^https?:\/\//i.test(meetingLink.trim())) {
       return {
         statusCode: 400,
         isSuccess: false,
-        message: 'meetingLink is required',
+        message: 'A valid meeting link is required',
         data: null,
       };
     }
@@ -1066,7 +1112,7 @@ export class PersonInfoController implements OnModuleInit {
     const inviterHtml = esc(inviterName);
 
     const titleBlock = title?.trim()
-      ? `<p style="margin:0 0 8px"><strong>Meeting:</strong> ${esc(title.trim())}</p>`
+      ? `<p style="margin:0 0 8px"><strong>Meeting:</strong> ${this.html(title.trim())}</p>`
       : '';
 
     // Always show the scheduled meeting time when available (independent of
@@ -1093,20 +1139,20 @@ export class PersonInfoController implements OnModuleInit {
     // Only render the inviter's custom message; the standard invite line below
     // is the single source of the "you're invited" sentence (no duplication).
     const messageBlock = message?.trim()
-      ? `<p style="margin:0 0 12px">${esc(message.trim()).replace(/\r?\n/g, '<br>')}</p>`
+      ? `<p style="margin:0 0 12px">${this.html(message.trim()).replace(/\n/g, '<br>')}</p>`
       : '';
 
     const template = `
       <div dir="ltr">
         <p>Hello,</p>
-        <p><strong>${inviterHtml}</strong> has invited you to a video meeting on InfyMeet.</p>
+        <p><strong>${this.html(inviterName)}</strong> has invited you to a video meeting on InfyMeet.</p>
         ${titleBlock}
         ${whenBlock}
         ${messageBlock}
-        <p>📍 Meeting Link: <a href="${esc(meetingLink)}">Click here to join</a></p>
+        <p>📍 Meeting Link: <a href="${this.html(meetingLink)}">Click here to join</a></p>
         <p>
           Regards<br>
-          ${inviterHtml}<br>
+          ${this.html(inviterName)}<br>
           Infinity Assurance Solutions Pvt. Ltd.
         </p>
       </div>
@@ -1180,8 +1226,8 @@ export class PersonInfoController implements OnModuleInit {
       statusCode: 200,
       isSuccess: true,
       message: dto.scheduleAt
-        ? 'Meeting scheduled & invite email sent successfully'
-        : 'Invite email sent successfully',
+        ? 'Meeting scheduled. Invitations have been sent successfully.'
+        : 'Invitations sent successfully.',
       data: [
         { type: 'to', recipients: emails, isSuccess: emailRes },
         ...(cc.length ? [{ type: 'cc', recipients: cc, isSuccess: emailRes }] : []),

@@ -14,7 +14,7 @@ import {
   ContactVerificationService,
   maskEmail,
 } from './contact-verification.service';
-import { emailProblem, mobileProblem, toDialable } from './contact.policy';
+import { emailProblem, fullNameProblem, mobileProblem, toDialable } from './contact.policy';
 
 /** Handlebars source for the verification email. `code` is the only variable. */
 const OTP_EMAIL_TEMPLATE = `
@@ -125,7 +125,9 @@ export class AuthService {
     if (requestOrigin && this.isLocalOrigin(requestOrigin)) {
       // IIS proxies to Nest as http://localhost:5083. That looks local, but
       // Google must get the public callback registered in Cloud Console.
-      if (explicit && !this.isLocalOrigin(explicit)) {
+      // A local callback set in .env.local is the URL registered for local
+      // development, so honour it rather than the proxied request's own origin.
+      if (explicit) {
         return explicit.replace(/\/$/, '');
       }
       const apiBase = (this.config.get<string>('API_PUBLIC_URL') || '').replace(/\/$/, '');
@@ -153,7 +155,7 @@ export class AuthService {
     return `${apiBase}/auth/google/callback`;
   }
 
-  getGoogleAuthUrl(next?: string, requestOrigin?: string, nonce?: string): string {
+  getGoogleAuthUrl(next?: string, requestOrigin?: string, pageOrigin?: string): string {
     const clientId = this.config.getOrThrow<string>('GOOGLE_CLIENT_ID');
     const redirectUri = this.getRedirectUri(requestOrigin);
 
@@ -169,7 +171,7 @@ export class AuthService {
     // Google requires the redirect_uri on the token exchange to be byte-identical
     // to the one on the auth request, so the exact string travels in `state`
     // rather than being derived a second time and risking a mismatch.
-    params.set('state', this.encodeOAuthState(next, redirectUri, nonce));
+    params.set('state', this.encodeOAuthState(next, redirectUri, pageOrigin));
 
     return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
   }
@@ -185,14 +187,29 @@ export class AuthService {
   private encodeOAuthState(
     next: string | undefined,
     redirectUri: string,
-    nonce?: string,
+    pageOrigin?: string,
   ): string {
-    const safeNext = next && isSafeNextPath(next) ? next : '';
-    const safeNonce = nonce && OAUTH_NONCE.test(nonce) ? nonce : undefined;
+    const safeNext = next && next.startsWith('/') && !next.startsWith('//') ? next : '';
+    // The page the user started on (e.g. https://192.168.0.38:3000), so sign-in
+    // returns there instead of FRONTEND_URL. Only local/LAN origins are kept,
+    // so this cannot become an open redirect to another site.
+    const safeFrontend = this.safeLocalOrigin(pageOrigin);
     return Buffer.from(
-      JSON.stringify({ n: safeNext, r: redirectUri, ...(safeNonce ? { c: safeNonce } : {}) }),
+      JSON.stringify({ n: safeNext, r: redirectUri, ...(safeFrontend ? { f: safeFrontend } : {}) }),
       'utf8',
     ).toString('base64url');
+  }
+
+  /** `https://host:port` for a localhost / private-LAN address, else ''. */
+  safeLocalOrigin(value?: string): string {
+    if (!value) return '';
+    try {
+      const url = new URL(value);
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+      return this.isLocalOrigin(url.origin) ? url.origin : '';
+    } catch {
+      return '';
+    }
   }
 
   /**
@@ -201,16 +218,18 @@ export class AuthService {
    * Tolerates the older plain-path format so a sign-in already in flight when
    * this deployed still completes instead of dead-ending.
    */
-  decodeOAuthState(state?: string): { next: string; redirectUri: string; nonce: string } {
-    if (!state) return { next: '', redirectUri: '', nonce: '' };
+  decodeOAuthState(state?: string): { next: string; redirectUri: string; frontend?: string } {
+    if (!state) return { next: '', redirectUri: '' };
     try {
       const raw = Buffer.from(state, 'base64url').toString('utf8');
 
       if (raw.startsWith('{')) {
-        const parsed = JSON.parse(raw) as { n?: string; r?: string; c?: string };
-        const next = parsed.n && isSafeNextPath(parsed.n) ? parsed.n : '';
-        const nonce = parsed.c && OAUTH_NONCE.test(parsed.c) ? parsed.c : '';
-        return { next, redirectUri: parsed.r || '', nonce };
+        const parsed = JSON.parse(raw) as { n?: string; r?: string; f?: string };
+        const next =
+          parsed.n && parsed.n.startsWith('/') && !parsed.n.startsWith('//')
+            ? parsed.n
+            : '';
+        return { next, redirectUri: parsed.r || '', frontend: this.safeLocalOrigin(parsed.f) };
       }
 
       const legacy = isSafeNextPath(raw) ? raw : '';
@@ -381,12 +400,21 @@ export class AuthService {
       return { isSuccess: false, message: 'Email is required.', data: null };
     }
 
+    // Google accounts are created only by the server-side OAuth callback
+    // (loginWithGoogleCode). A googleId sent in this request body is not proof
+    // of anything, so it is never trusted here.
+    if (dto.googleId) {
+      return {
+        isSuccess: false,
+        message: 'Please use "Continue with Google" to sign up with Google.',
+        data: null,
+      };
+    }
+
+    const badName = fullNameProblem(fullName);
+    if (badName) return { isSuccess: false, message: badName, data: null };
+
     try {
-      // A client-supplied `googleId` is deliberately ignored. Linking used to
-      // happen right here on the strength of that field alone, matched by email,
-      // which let anyone take over any account by naming its address. A Google
-      // identity is only ever trusted from the server-side code exchange in
-      // loginWithGoogleCode; this endpoint is email + password signup only.
       if (!dto.password) {
         return { isSuccess: false, message: 'Password is required.', data: null };
       }
@@ -457,16 +485,6 @@ export class AuthService {
       this.logger.error('Failed to create account', err);
       return { isSuccess: false, message: 'Could not create your account.', data: null };
     }
-  }
-
-  /** @deprecated use createAccount */
-  async googleLogin(
-    fullName: string,
-    email: string,
-    googleId: string,
-    mobile?: string,
-  ) {
-    return this.createAccount({ fullName, email, googleId, mobile });
   }
 
   publicUser(record: InfymeetUser) {

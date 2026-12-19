@@ -76,6 +76,18 @@ export class AuthController {
     return origin;
   }
 
+  /** The page (frontend) origin that sent the user to sign in, from Referer / Origin. */
+  private pageOriginOf(req: Request): string {
+    for (const value of [req.get('referer') || '', req.get('origin') || '']) {
+      try {
+        if (value) return new URL(value).origin;
+      } catch {
+        /* try the next one */
+      }
+    }
+    return '';
+  }
+
   private isLoopbackUrl(value: string): boolean {
     try {
       const hostname = new URL(value).hostname;
@@ -137,9 +149,8 @@ export class AuthController {
     @Res() res: Response,
   ) {
     // `next` rides along in OAuth state so a shared meeting link survives the
-    // detour through Google and the user lands back where they started. The
-    // nonce comes back too, so the browser can tell this sign-in was its own.
-    const googleUrl = this.authService.getGoogleAuthUrl(next, this.originOf(req), nonce);
+    // detour through Google and the user lands back where they started.
+    const googleUrl = this.authService.getGoogleAuthUrl(next, this.originOf(req), this.pageOriginOf(req));
 
     // Do not 302. IIS ARR rewrites Location https://accounts.google.com/...
     // into /o/oauth2/v2/auth on this host, which Nest then 404s.
@@ -159,8 +170,9 @@ export class AuthController {
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    const { next, redirectUri, nonce } = this.authService.decodeOAuthState(state);
-    const frontend = this.frontendBase(req, redirectUri);
+    const { next, redirectUri, frontend: startedOn } = this.authService.decodeOAuthState(state);
+    // Return to the address the user started on (localhost or the LAN address).
+    const frontend = startedOn || this.frontendBase(req, redirectUri);
 
     if (error || !code) {
       return this.sendBrowserTo(res, `${frontend}/login/?error=google_auth_failed`);
@@ -183,7 +195,14 @@ export class AuthController {
       return this.sendBrowserTo(res, `${frontend}/auth/google-success/#${params.toString()}`);
     } catch (err) {
       console.error('Google callback failed', err);
-      return this.sendBrowserTo(res, `${frontend}/login/?error=google_auth_failed`);
+      // Google itself succeeded but we could not reach the database to find or
+      // create the account. Say so, instead of blaming Google.
+      const e = err as { name?: string; code?: string };
+      const dbDown =
+        e?.name === 'ConnectionError' ||
+        ['ETIMEOUT', 'ESOCKET', 'ECONNCLOSED', 'ECONNREFUSED', 'ENOTOPEN'].includes(e?.code ?? '');
+      const reason = dbDown ? 'server_unavailable' : 'google_auth_failed';
+      return this.sendBrowserTo(res, `${frontend}/login/?error=${reason}`);
     }
   }
 

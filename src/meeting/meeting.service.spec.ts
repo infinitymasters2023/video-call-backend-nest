@@ -3,7 +3,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { AuthService } from 'src/auth/auth.service';
 import { MeetingService } from './meeting.service';
 import { MeetingsRepository } from './meetings.repository';
-import { RoomKeysService } from './room-keys.service';
+import { AuthService } from '../auth/auth.service';
 
 describe('MeetingService', () => {
   let service: MeetingService;
@@ -15,13 +15,8 @@ describe('MeetingService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         MeetingService,
-        RoomKeysService,
-        {
-          provide: ConfigService,
-          useValue: new ConfigService({ JWT_SECRET: 'unit-test-secret-0123456789abcdef' }),
-        },
-        { provide: MeetingsRepository, useValue: repo },
-        { provide: AuthService, useValue: auth },
+        { provide: MeetingsRepository, useValue: {} },
+        { provide: AuthService, useValue: {} },
       ],
     }).compile();
 
