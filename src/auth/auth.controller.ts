@@ -1,4 +1,13 @@
-import { Body, Controller, Get, Headers, Post, Query, Req, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  Post,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { ConfigService } from '@nestjs/config';
 import { AuthService } from './auth.service';
@@ -18,7 +27,12 @@ import { HelperService } from 'src/helper/helper.service';
 import { loginotpservice } from './otp.service';
 import { SubscriptionService } from './subscription.service';
 import { buildOtpSms, OTP_TEMPLATE_ID } from 'src/helper/sms-templates';
-import { digitsOnly, mobileKey, mobileProblem, toDialable } from './contact.policy';
+import {
+  digitsOnly,
+  mobileKey,
+  mobileProblem,
+  toDialable,
+} from './contact.policy';
 interface ApiResponse {
   statusCode: number;
   isSuccess: boolean;
@@ -27,7 +41,9 @@ interface ApiResponse {
 }
 
 /** What to tell the user when a mobile OTP is not accepted. */
-function otpFailureMessage(reason: 'missing' | 'expired' | 'invalid' | 'locked'): string {
+function otpFailureMessage(
+  reason: 'missing' | 'expired' | 'invalid' | 'locked',
+): string {
   switch (reason) {
     case 'expired':
       return 'OTP expired. Please request a new one.';
@@ -47,13 +63,19 @@ export class AuthController {
     private helperService: HelperService,
     private loginotpservice: loginotpservice,
     private readonly subscriptions: SubscriptionService,
-  ) { }
+  ) {}
 
   /** The origin the browser actually reached this API on, e.g. https://localhost:5083 */
   private originOf(req: Request): string {
     const xfHost = (req.get('x-forwarded-host') || '').split(',')[0].trim();
     const xfProto = (req.get('x-forwarded-proto') || '').split(',')[0].trim();
-    if (xfHost && xfHost !== 'localhost' && !xfHost.startsWith('localhost:') && xfHost !== '127.0.0.1' && !xfHost.startsWith('127.0.0.1:')) {
+    if (
+      xfHost &&
+      xfHost !== 'localhost' &&
+      !xfHost.startsWith('localhost:') &&
+      xfHost !== '127.0.0.1' &&
+      !xfHost.startsWith('127.0.0.1:')
+    ) {
       const proto = xfProto || (req.secure ? 'https' : 'http');
       return `${proto}://${xfHost}`;
     }
@@ -64,7 +86,10 @@ export class AuthController {
 
     if (!this.isLoopbackUrl(origin)) return origin;
 
-    const apiPublic = (this.config.get<string>('API_PUBLIC_URL') || '').replace(/\/$/, '');
+    const apiPublic = (this.config.get<string>('API_PUBLIC_URL') || '').replace(
+      /\/$/,
+      '',
+    );
     if (apiPublic && !this.isLoopbackUrl(apiPublic)) return apiPublic;
 
     // Live IIS + a leftover local .env: Host is localhost, but the click came
@@ -98,7 +123,10 @@ export class AuthController {
   }
 
   private clientIsPublicSite(req: Request): boolean {
-    const publicHosts = ['meetings.infyshield.com', 'infyvideocallapi.infyshield.com'];
+    const publicHosts = [
+      'meetings.infyshield.com',
+      'infyvideocallapi.infyshield.com',
+    ];
     const hostOf = (value: string) => {
       try {
         return new URL(value).hostname;
@@ -113,10 +141,9 @@ export class AuthController {
   }
 
   private frontendBase(req: Request, oauthRedirectUri?: string): string {
-    const configured = (this.config.get<string>('FRONTEND_URL') || 'http://localhost:3000').replace(
-      /\/$/,
-      '',
-    );
+    const configured = (
+      this.config.get<string>('FRONTEND_URL') || 'http://localhost:3000'
+    ).replace(/\/$/, '');
     if (!this.isLoopbackUrl(configured)) return configured;
     if (
       this.clientIsPublicSite(req) ||
@@ -131,9 +158,11 @@ export class AuthController {
   private sendBrowserTo(res: Response, url: string) {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
-    return res.status(200).send(
-      `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Redirecting</title></head><body><script>location.replace(${JSON.stringify(url)})</script></body></html>`,
-    );
+    return res
+      .status(200)
+      .send(
+        `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Redirecting</title></head><body><script>location.replace(${JSON.stringify(url)})</script></body></html>`,
+      );
   }
 
   @Get('google/config')
@@ -150,11 +179,18 @@ export class AuthController {
   ) {
     // `next` rides along in OAuth state so a shared meeting link survives the
     // detour through Google and the user lands back where they started.
-    const googleUrl = this.authService.getGoogleAuthUrl(next, this.originOf(req), this.pageOriginOf(req));
+    const googleUrl = this.authService.getGoogleAuthUrl(
+      next,
+      this.originOf(req),
+      this.pageOriginOf(req),
+      nonce,
+    );
 
     // Do not 302. IIS ARR rewrites Location https://accounts.google.com/...
     // into /o/oauth2/v2/auth on this host, which Nest then 404s.
-    const wantsJson = String(req.headers.accept || '').includes('application/json');
+    const wantsJson = String(req.headers.accept || '').includes(
+      'application/json',
+    );
     if (wantsJson) {
       return res.json({ url: googleUrl });
     }
@@ -170,12 +206,20 @@ export class AuthController {
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    const { next, redirectUri, frontend: startedOn } = this.authService.decodeOAuthState(state);
+    const {
+      next,
+      redirectUri,
+      nonce,
+      frontend: startedOn,
+    } = this.authService.decodeOAuthState(state);
     // Return to the address the user started on (localhost or the LAN address).
     const frontend = startedOn || this.frontendBase(req, redirectUri);
 
     if (error || !code) {
-      return this.sendBrowserTo(res, `${frontend}/login/?error=google_auth_failed`);
+      return this.sendBrowserTo(
+        res,
+        `${frontend}/login/?error=google_auth_failed`,
+      );
     }
 
     try {
@@ -192,7 +236,10 @@ export class AuthController {
       if (nonce) params.set('nonce', nonce);
       // After '#', not '?': browsers never send the fragment to a server, so
       // the token stays out of IIS logs and Referer headers.
-      return this.sendBrowserTo(res, `${frontend}/auth/google-success/#${params.toString()}`);
+      return this.sendBrowserTo(
+        res,
+        `${frontend}/auth/google-success/#${params.toString()}`,
+      );
     } catch (err) {
       console.error('Google callback failed', err);
       // Google itself succeeded but we could not reach the database to find or
@@ -200,7 +247,13 @@ export class AuthController {
       const e = err as { name?: string; code?: string };
       const dbDown =
         e?.name === 'ConnectionError' ||
-        ['ETIMEOUT', 'ESOCKET', 'ECONNCLOSED', 'ECONNREFUSED', 'ENOTOPEN'].includes(e?.code ?? '');
+        [
+          'ETIMEOUT',
+          'ESOCKET',
+          'ECONNCLOSED',
+          'ECONNREFUSED',
+          'ENOTOPEN',
+        ].includes(e?.code ?? '');
       const reason = dbDown ? 'server_unavailable' : 'google_auth_failed';
       return this.sendBrowserTo(res, `${frontend}/login/?error=${reason}`);
     }
@@ -209,7 +262,10 @@ export class AuthController {
   /** Email + password sign-in against dbo.infymeet_users. */
   @Post('login')
   async login(@Body() dto: LoginDto): Promise<ApiResponse> {
-    const result = await this.authService.loginWithPassword(dto.email ?? '', dto.password ?? '');
+    const result = await this.authService.loginWithPassword(
+      dto.email ?? '',
+      dto.password ?? '',
+    );
 
     if (!result) {
       return {
@@ -335,7 +391,12 @@ export class AuthController {
     const record = token ? await this.authService.resolveToken(token) : null;
 
     if (!record) {
-      return { statusCode: 401, isSuccess: false, message: 'Not signed in', data: null };
+      return {
+        statusCode: 401,
+        isSuccess: false,
+        message: 'Not signed in',
+        data: null,
+      };
     }
 
     /*
@@ -354,13 +415,21 @@ export class AuthController {
     const mobile = digitsOnly(dto.mobile ?? '');
     const badMobile = mobileProblem(mobile);
     if (badMobile) {
-      return { statusCode: 400, isSuccess: false, message: badMobile, data: null };
+      return {
+        statusCode: 400,
+        isSuccess: false,
+        message: badMobile,
+        data: null,
+      };
     }
 
     const gate = this.consumeSignupOtp(mobile, dto.otp);
     if (gate) return gate;
 
-    const session = await this.authService.completeProfile(Number(record.UserID), mobile);
+    const session = await this.authService.completeProfile(
+      Number(record.UserID),
+      mobile,
+    );
     if (!session) {
       return {
         statusCode: 500,
@@ -388,12 +457,19 @@ export class AuthController {
    * so via `usage.usageTracked` so the page can be honest about it.
    */
   @Get('profile')
-  async profile(@Headers('authorization') authorization?: string): Promise<ApiResponse> {
+  async profile(
+    @Headers('authorization') authorization?: string,
+  ): Promise<ApiResponse> {
     const token = (authorization ?? '').replace(/^Bearer\s+/i, '').trim();
     const record = token ? await this.authService.resolveToken(token) : null;
 
     if (!record) {
-      return { statusCode: 401, isSuccess: false, message: 'Not signed in', data: null };
+      return {
+        statusCode: 401,
+        isSuccess: false,
+        message: 'Not signed in',
+        data: null,
+      };
     }
 
     const usage = await this.subscriptions.getUsage(Number(record.UserID));
@@ -424,11 +500,22 @@ export class AuthController {
     const record = token ? await this.authService.resolveToken(token) : null;
 
     if (!record) {
-      return { statusCode: 401, isSuccess: false, message: 'Not signed in', data: null };
+      return {
+        statusCode: 401,
+        isSuccess: false,
+        message: 'Not signed in',
+        data: null,
+      };
     }
 
-    const image = typeof dto.image === 'string' && dto.image.trim() ? dto.image.trim() : null;
-    const result = await this.authService.setAvatar(Number(record.UserID), image);
+    const image =
+      typeof dto.image === 'string' && dto.image.trim()
+        ? dto.image.trim()
+        : null;
+    const result = await this.authService.setAvatar(
+      Number(record.UserID),
+      image,
+    );
 
     return {
       statusCode: result.isSuccess ? 200 : 400,
@@ -440,7 +527,9 @@ export class AuthController {
 
   /** Who the bearer token belongs to. The frontend guard calls this on load. */
   @Get('me')
-  async me(@Headers('authorization') authorization?: string): Promise<ApiResponse> {
+  async me(
+    @Headers('authorization') authorization?: string,
+  ): Promise<ApiResponse> {
     const token = (authorization ?? '').replace(/^Bearer\s+/i, '').trim();
     const record = token ? await this.authService.resolveToken(token) : null;
 
@@ -499,16 +588,28 @@ export class AuthController {
 
     const check = this.loginotpservice.check(otpKey, supplied);
     if (!check.ok) {
-      return { statusCode: 400, isSuccess: false, message: otpFailureMessage(check.reason), data: null };
+      return {
+        statusCode: 400,
+        isSuccess: false,
+        message: otpFailureMessage(check.reason),
+        data: null,
+      };
     }
     return null;
   }
 
   @Post('newsend-email-txtmsg')
-  async sendEmailTxtnewMsg(@Body() sendEmailDto: SendOTPEmailMessageDto): Promise<ApiResponse> {
+  async sendEmailTxtnewMsg(
+    @Body() sendEmailDto: SendOTPEmailMessageDto,
+  ): Promise<ApiResponse> {
     const mobile = String(sendEmailDto.mobile ?? '').trim();
     if (digitsOnly(mobile).length < 8) {
-      return { statusCode: 400, isSuccess: false, message: 'Please enter a valid mobile number.', data: null };
+      return {
+        statusCode: 400,
+        isSuccess: false,
+        message: 'Please enter a valid mobile number.',
+        data: null,
+      };
     }
 
     // Each code allows only a few guesses, so the number of codes a phone can
@@ -548,7 +649,9 @@ export class AuthController {
     };
   }
   @Post('newloginhotcustomerpboth')
-  async newlog(@Body() newcustomerlogininfoDTO: logininfoDTO): Promise<ApiResponse> {
+  async newlog(
+    @Body() newcustomerlogininfoDTO: logininfoDTO,
+  ): Promise<ApiResponse> {
     try {
       const { otp, mobile } = newcustomerlogininfoDTO;
       // The same key the code was stored under.
@@ -576,7 +679,8 @@ export class AuthController {
         return {
           statusCode: 200,
           isSuccess: false,
-          message: 'That mobile number is not registered. Please sign up with Google first.',
+          message:
+            'That mobile number is not registered. Please sign up with Google first.',
           data: { mobile: otpKey, mid },
         };
       }

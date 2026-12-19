@@ -37,10 +37,25 @@ const MODEL = 'claude-opus-5-5';
 const SUMMARY_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['title', 'overview', 'keyPoints', 'decisions', 'actionItems', 'openQuestions', 'sentiment'],
+  required: [
+    'title',
+    'overview',
+    'keyPoints',
+    'decisions',
+    'actionItems',
+    'openQuestions',
+    'sentiment',
+  ],
   properties: {
-    title: { type: 'string', description: 'A short title for the meeting, under 80 characters.' },
-    overview: { type: 'string', description: 'Two to four sentences: what the meeting was about and how it ended.' },
+    title: {
+      type: 'string',
+      description: 'A short title for the meeting, under 80 characters.',
+    },
+    overview: {
+      type: 'string',
+      description:
+        'Two to four sentences: what the meeting was about and how it ended.',
+    },
     keyPoints: { type: 'array', items: { type: 'string' } },
     decisions: { type: 'array', items: { type: 'string' } },
     actionItems: {
@@ -51,13 +66,22 @@ const SUMMARY_SCHEMA = {
         required: ['task', 'owner', 'due'],
         properties: {
           task: { type: 'string' },
-          owner: { type: 'string', description: 'Who agreed to do it, or "Unassigned".' },
-          due: { type: 'string', description: 'The deadline as said in the meeting, or "Not set".' },
+          owner: {
+            type: 'string',
+            description: 'Who agreed to do it, or "Unassigned".',
+          },
+          due: {
+            type: 'string',
+            description: 'The deadline as said in the meeting, or "Not set".',
+          },
         },
       },
     },
     openQuestions: { type: 'array', items: { type: 'string' } },
-    sentiment: { type: 'string', enum: ['positive', 'neutral', 'mixed', 'negative'] },
+    sentiment: {
+      type: 'string',
+      enum: ['positive', 'neutral', 'mixed', 'negative'],
+    },
   },
 } as const;
 
@@ -92,7 +116,11 @@ export class AiSummaryService {
     }
     // Two retries with backoff for rate limits and transient 5xx; the SDK
     // already honours retry-after.
-    this.client = new Anthropic({ apiKey, maxRetries: 2, timeout: 5 * 60 * 1000 });
+    this.client = new Anthropic({
+      apiKey,
+      maxRetries: 2,
+      timeout: 5 * 60 * 1000,
+    });
     return this.client;
   }
 
@@ -107,12 +135,19 @@ export class AiSummaryService {
       );
     }
 
-    const startAt = lines.find(l => Number.isFinite(l?.at))?.at;
+    const startAt = lines.find((l) => Number.isFinite(l?.at))?.at;
     const out: string[] = [];
     for (const line of lines) {
-      const text = typeof line?.text === 'string' ? line.text.replace(/\s+/g, ' ').trim() : '';
+      const text =
+        typeof line?.text === 'string'
+          ? line.text.replace(/\s+/g, ' ').trim()
+          : '';
       if (!text) continue;
-      const speaker = (typeof line?.speaker === 'string' ? line.speaker : '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Unknown';
+      const speaker =
+        (typeof line?.speaker === 'string' ? line.speaker : '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 80) || 'Unknown';
       const stamp =
         startAt !== undefined && Number.isFinite(line.at)
           ? `[${clock(Number(line.at) - Number(startAt))}] `
@@ -133,16 +168,26 @@ export class AiSummaryService {
     return transcript;
   }
 
-  async summarise(lines: TranscriptLine[], context: { durationSec?: number; participants?: string[] }) {
+  async summarise(
+    lines: TranscriptLine[],
+    context: { durationSec?: number; participants?: string[] },
+  ) {
     const transcript = this.formatTranscript(lines);
     const client = this.getClient();
 
     const facts: string[] = [];
     if (context.durationSec && context.durationSec > 0) {
-      facts.push(`Meeting length: about ${Math.max(1, Math.round(context.durationSec / 60))} minutes.`);
+      facts.push(
+        `Meeting length: about ${Math.max(1, Math.round(context.durationSec / 60))} minutes.`,
+      );
     }
-    const people = (context.participants || []).filter(p => typeof p === 'string' && p.trim()).slice(0, 100);
-    if (people.length) facts.push(`Participants: ${people.map(p => p.trim().slice(0, 80)).join(', ')}.`);
+    const people = (context.participants || [])
+      .filter((p) => typeof p === 'string' && p.trim())
+      .slice(0, 100);
+    if (people.length)
+      facts.push(
+        `Participants: ${people.map((p) => p.trim().slice(0, 80)).join(', ')}.`,
+      );
 
     const userText =
       (facts.length ? facts.join('\n') + '\n\n' : '') +
@@ -159,7 +204,10 @@ export class AiSummaryService {
         fallbacks: 'default',
         output_config: {
           effort: 'medium',
-          format: { type: 'json_schema', schema: SUMMARY_SCHEMA as unknown as Record<string, unknown> },
+          format: {
+            type: 'json_schema',
+            schema: SUMMARY_SCHEMA as unknown as Record<string, unknown>,
+          },
         },
         system: SYSTEM_PROMPT,
         messages: [{ role: 'user', content: userText }],
@@ -176,12 +224,16 @@ export class AiSummaryService {
     }
     if (response.stop_reason === 'max_tokens') {
       this.logger.warn('Meeting summary hit max_tokens');
-      throw new BadGatewayException('The summary came back incomplete. Please try again.');
+      throw new BadGatewayException(
+        'The summary came back incomplete. Please try again.',
+      );
     }
 
     const text = response.content
-      .filter((b): b is Anthropic.Beta.Messages.BetaTextBlock => b.type === 'text')
-      .map(b => b.text)
+      .filter(
+        (b): b is Anthropic.Beta.Messages.BetaTextBlock => b.type === 'text',
+      )
+      .map((b) => b.text)
       .join('');
 
     let summary: MeetingSummary;
@@ -189,7 +241,9 @@ export class AiSummaryService {
       summary = JSON.parse(text) as MeetingSummary;
     } catch {
       this.logger.error('Meeting summary was not valid JSON');
-      throw new BadGatewayException('The summary came back in an unexpected shape. Please try again.');
+      throw new BadGatewayException(
+        'The summary came back in an unexpected shape. Please try again.',
+      );
     }
 
     return {
@@ -202,23 +256,39 @@ export class AiSummaryService {
   /** Map SDK errors to responses the meeting page can show as they are. */
   private toHttpError(err: unknown): HttpException {
     if (err instanceof HttpException) return err;
-    if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) {
+    if (
+      err instanceof Anthropic.AuthenticationError ||
+      err instanceof Anthropic.PermissionDeniedError
+    ) {
       this.logger.error(`Anthropic rejected the API key (${err.status})`);
-      return new ServiceUnavailableException('AI summaries are not available: the server API key was rejected.');
+      return new ServiceUnavailableException(
+        'AI summaries are not available: the server API key was rejected.',
+      );
     }
     if (err instanceof Anthropic.RateLimitError) {
-      return new HttpException('The AI service is busy. Please try again in a minute.', HttpStatus.TOO_MANY_REQUESTS);
+      return new HttpException(
+        'The AI service is busy. Please try again in a minute.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
     if (err instanceof Anthropic.APIConnectionError) {
       this.logger.error(`Could not reach the Anthropic API: ${err.message}`);
-      return new ServiceUnavailableException('Could not reach the AI service. Please try again.');
+      return new ServiceUnavailableException(
+        'Could not reach the AI service. Please try again.',
+      );
     }
     if (err instanceof Anthropic.APIError) {
       this.logger.error(`Anthropic API error ${err.status}: ${err.message}`);
-      return new BadGatewayException('The AI service returned an error. Please try again.');
+      return new BadGatewayException(
+        'The AI service returned an error. Please try again.',
+      );
     }
-    this.logger.error(`Meeting summary failed: ${(err as Error)?.message || err}`);
-    return new BadGatewayException('Could not create the summary. Please try again.');
+    this.logger.error(
+      `Meeting summary failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return new BadGatewayException(
+      'Could not create the summary. Please try again.',
+    );
   }
 }
 

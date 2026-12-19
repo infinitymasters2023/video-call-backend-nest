@@ -1,4 +1,12 @@
-import { Body, Controller, ForbiddenException, HttpCode, HttpException, HttpStatus, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  HttpCode,
+  HttpException,
+  HttpStatus,
+  Post,
+} from '@nestjs/common';
 import { RoomKeysService } from 'src/meeting/room-keys.service';
 import { AiSummaryService, TranscriptLine } from './ai-summary.service';
 
@@ -36,14 +44,19 @@ export class AiSummaryController {
   async meetingSummary(@Body() body: SummaryRequest) {
     const roomId = typeof body?.roomId === 'string' ? body.roomId.trim() : '';
     if (!roomId || !this.keys.isHostKey(roomId, body?.hostKey)) {
-      throw new ForbiddenException('Only the meeting host can create the AI summary.');
+      throw new ForbiddenException(
+        'Only the meeting host can create the AI summary.',
+      );
     }
 
     this.takeSlot(roomId);
     try {
       return await this.service.summarise(body.transcript as TranscriptLine[], {
-        durationSec: typeof body.durationSec === 'number' ? body.durationSec : undefined,
-        participants: Array.isArray(body.participants) ? (body.participants as string[]) : undefined,
+        durationSec:
+          typeof body.durationSec === 'number' ? body.durationSec : undefined,
+        participants: Array.isArray(body.participants)
+          ? (body.participants as string[])
+          : undefined,
       });
     } finally {
       this.running.delete(roomId);
@@ -52,10 +65,15 @@ export class AiSummaryController {
 
   private takeSlot(roomId: string) {
     if (this.running.has(roomId)) {
-      throw new HttpException('A summary for this meeting is already being written.', HttpStatus.TOO_MANY_REQUESTS);
+      throw new HttpException(
+        'A summary for this meeting is already being written.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
     const now = Date.now();
-    const times = (this.recent.get(roomId) || []).filter(t => now - t < RATE_WINDOW_MS);
+    const times = (this.recent.get(roomId) || []).filter(
+      (t) => now - t < RATE_WINDOW_MS,
+    );
     if (times.length >= RATE_LIMIT) {
       throw new HttpException(
         'This meeting has had several summaries already. Please try again later.',
@@ -69,7 +87,7 @@ export class AiSummaryController {
     // Keep the map from growing without bound on a long-running server.
     if (this.recent.size > 5000) {
       for (const [id, list] of this.recent) {
-        if (!list.some(t => now - t < RATE_WINDOW_MS)) this.recent.delete(id);
+        if (!list.some((t) => now - t < RATE_WINDOW_MS)) this.recent.delete(id);
       }
     }
   }

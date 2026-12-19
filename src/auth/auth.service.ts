@@ -14,7 +14,12 @@ import {
   ContactVerificationService,
   maskEmail,
 } from './contact-verification.service';
-import { emailProblem, fullNameProblem, mobileProblem, toDialable } from './contact.policy';
+import {
+  emailProblem,
+  fullNameProblem,
+  mobileProblem,
+  toDialable,
+} from './contact.policy';
 
 /** Handlebars source for the verification email. `code` is the only variable. */
 const OTP_EMAIL_TEMPLATE = `
@@ -53,10 +58,15 @@ const OAUTH_NONCE = /^[A-Za-z0-9_-]{16,128}$/;
  * let them through.
  */
 export function isSafeNextPath(value: string): boolean {
+  const hasControlCharacter = Array.from(value).some((character) => {
+    const code = character.charCodeAt(0);
+    return code <= 31 || code === 127;
+  });
   return (
     value.startsWith('/') &&
     !value.startsWith('//') &&
-    !/[\\\u0000-\u001f\u007f]/.test(value)
+    !value.includes('\\') &&
+    !hasControlCharacter
   );
 }
 
@@ -130,7 +140,10 @@ export class AuthService {
       if (explicit) {
         return explicit.replace(/\/$/, '');
       }
-      const apiBase = (this.config.get<string>('API_PUBLIC_URL') || '').replace(/\/$/, '');
+      const apiBase = (this.config.get<string>('API_PUBLIC_URL') || '').replace(
+        /\/$/,
+        '',
+      );
       if (apiBase && !this.isLocalOrigin(apiBase)) {
         return `${apiBase}/auth/google/callback`;
       }
@@ -155,7 +168,12 @@ export class AuthService {
     return `${apiBase}/auth/google/callback`;
   }
 
-  getGoogleAuthUrl(next?: string, requestOrigin?: string, pageOrigin?: string): string {
+  getGoogleAuthUrl(
+    next?: string,
+    requestOrigin?: string,
+    pageOrigin?: string,
+    nonce?: string,
+  ): string {
     const clientId = this.config.getOrThrow<string>('GOOGLE_CLIENT_ID');
     const redirectUri = this.getRedirectUri(requestOrigin);
 
@@ -171,7 +189,10 @@ export class AuthService {
     // Google requires the redirect_uri on the token exchange to be byte-identical
     // to the one on the auth request, so the exact string travels in `state`
     // rather than being derived a second time and risking a mismatch.
-    params.set('state', this.encodeOAuthState(next, redirectUri, pageOrigin));
+    params.set(
+      'state',
+      this.encodeOAuthState(next, redirectUri, nonce, pageOrigin),
+    );
 
     return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
   }
@@ -187,15 +208,22 @@ export class AuthService {
   private encodeOAuthState(
     next: string | undefined,
     redirectUri: string,
+    nonce?: string,
     pageOrigin?: string,
   ): string {
-    const safeNext = next && next.startsWith('/') && !next.startsWith('//') ? next : '';
+    const safeNext = next && isSafeNextPath(next) ? next : '';
+    const safeNonce = nonce && OAUTH_NONCE.test(nonce) ? nonce : '';
     // The page the user started on (e.g. https://192.168.0.38:3000), so sign-in
     // returns there instead of FRONTEND_URL. Only local/LAN origins are kept,
     // so this cannot become an open redirect to another site.
     const safeFrontend = this.safeLocalOrigin(pageOrigin);
     return Buffer.from(
-      JSON.stringify({ n: safeNext, r: redirectUri, ...(safeFrontend ? { f: safeFrontend } : {}) }),
+      JSON.stringify({
+        n: safeNext,
+        r: redirectUri,
+        c: safeNonce,
+        ...(safeFrontend ? { f: safeFrontend } : {}),
+      }),
       'utf8',
     ).toString('base64url');
   }
@@ -218,18 +246,32 @@ export class AuthService {
    * Tolerates the older plain-path format so a sign-in already in flight when
    * this deployed still completes instead of dead-ending.
    */
-  decodeOAuthState(state?: string): { next: string; redirectUri: string; frontend?: string } {
-    if (!state) return { next: '', redirectUri: '' };
+  decodeOAuthState(state?: string): {
+    next: string;
+    redirectUri: string;
+    nonce: string;
+    frontend?: string;
+  } {
+    if (!state) return { next: '', redirectUri: '', nonce: '' };
     try {
       const raw = Buffer.from(state, 'base64url').toString('utf8');
 
       if (raw.startsWith('{')) {
-        const parsed = JSON.parse(raw) as { n?: string; r?: string; f?: string };
-        const next =
-          parsed.n && parsed.n.startsWith('/') && !parsed.n.startsWith('//')
-            ? parsed.n
-            : '';
-        return { next, redirectUri: parsed.r || '', frontend: this.safeLocalOrigin(parsed.f) };
+        const parsed = JSON.parse(raw) as {
+          n?: string;
+          r?: string;
+          c?: string;
+          f?: string;
+        };
+        const next = parsed.n && isSafeNextPath(parsed.n) ? parsed.n : '';
+        const nonce = parsed.c && OAUTH_NONCE.test(parsed.c) ? parsed.c : '';
+        const frontend = this.safeLocalOrigin(parsed.f);
+        return {
+          next,
+          redirectUri: parsed.r || '',
+          nonce,
+          ...(frontend ? { frontend } : {}),
+        };
       }
 
       const legacy = isSafeNextPath(raw) ? raw : '';
@@ -252,8 +294,10 @@ export class AuthService {
       // The exact string that will be sent to Google from this origin. If sign-in
       // fails with redirect_uri_mismatch, this is the value to register.
       redirectUri: this.getRedirectUri(requestOrigin),
-      allowedOrigins: (this.config.get<string>('ALLOWED_ORIGINS') ||
-        'http://localhost:3000,https://meetings.infyshield.com')
+      allowedOrigins: (
+        this.config.get<string>('ALLOWED_ORIGINS') ||
+        'http://localhost:3000,https://meetings.infyshield.com'
+      )
         .split(',')
         .map((o) => o.trim())
         .filter(Boolean),
@@ -280,7 +324,10 @@ export class AuthService {
     };
   }
 
-  async loginWithGoogleCode(code: string, redirectUri?: string): Promise<{
+  async loginWithGoogleCode(
+    code: string,
+    redirectUri?: string,
+  ): Promise<{
     access_token: string;
     user: GoogleUserProfile;
     record: InfymeetUser;
@@ -306,7 +353,9 @@ export class AuthService {
 
     if (!tokenRes.ok) {
       const errText = await tokenRes.text();
-      throw new UnauthorizedException(`Google token exchange failed: ${errText}`);
+      throw new UnauthorizedException(
+        `Google token exchange failed: ${errText}`,
+      );
     }
 
     const tokens = (await tokenRes.json()) as { access_token?: string };
@@ -314,9 +363,12 @@ export class AuthService {
       throw new UnauthorizedException('Google did not return an access token');
     }
 
-    const profileRes = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
-      headers: { Authorization: `Bearer ${tokens.access_token}` },
-    });
+    const profileRes = await fetch(
+      'https://www.googleapis.com/oauth2/v2/userinfo',
+      {
+        headers: { Authorization: `Bearer ${tokens.access_token}` },
+      },
+    );
 
     if (!profileRes.ok) {
       throw new UnauthorizedException('Failed to fetch Google user profile');
@@ -355,10 +407,16 @@ export class AuthService {
     // user uploaded here is never overwritten on the next sign-in.
     let signedIn = record;
     if (profile.picture && !record.AvatarUrl) {
-      signedIn = (await this.users.setAvatar(Number(record.UserID), profile.picture)) ?? record;
+      signedIn =
+        (await this.users.setAvatar(Number(record.UserID), profile.picture)) ??
+        record;
     }
 
-    return { access_token: this.signUserToken(signedIn), user, record: signedIn };
+    return {
+      access_token: this.signUserToken(signedIn),
+      user,
+      record: signedIn,
+    };
   }
 
   /** Email + password sign-in against infymeet_users. */
@@ -416,7 +474,11 @@ export class AuthService {
 
     try {
       if (!dto.password) {
-        return { isSuccess: false, message: 'Password is required.', data: null };
+        return {
+          isSuccess: false,
+          message: 'Password is required.',
+          data: null,
+        };
       }
 
       const weak = describePasswordProblems(dto.password);
@@ -428,21 +490,24 @@ export class AuthService {
       if (badEmail) return { isSuccess: false, message: badEmail, data: null };
 
       const badMobile = mobileProblem(dto.mobile ?? '');
-      if (badMobile) return { isSuccess: false, message: badMobile, data: null };
+      if (badMobile)
+        return { isSuccess: false, message: badMobile, data: null };
 
       // Both contacts must be proven. The form enforces this too, but the
       // endpoint is reachable without it.
       if (!this.contacts.isVerified('email', email)) {
         return {
           isSuccess: false,
-          message: 'Please verify your email address before creating the account.',
+          message:
+            'Please verify your email address before creating the account.',
           data: null,
         };
       }
       if (!this.contacts.isVerified('mobile', dto.mobile ?? '')) {
         return {
           isSuccess: false,
-          message: 'Please verify your mobile number before creating the account.',
+          message:
+            'Please verify your mobile number before creating the account.',
           data: null,
         };
       }
@@ -468,7 +533,8 @@ export class AuthService {
       if (!record) {
         return {
           isSuccess: false,
-          message: 'An account already exists for that email. Try logging in instead.',
+          message:
+            'An account already exists for that email. Try logging in instead.',
           data: null,
         };
       }
@@ -479,11 +545,18 @@ export class AuthService {
       return {
         isSuccess: true,
         message: 'Account created successfully',
-        data: { ...this.users.toPublic(record), accessToken: this.signUserToken(record) },
+        data: {
+          ...this.users.toPublic(record),
+          accessToken: this.signUserToken(record),
+        },
       };
     } catch (err) {
       this.logger.error('Failed to create account', err);
-      return { isSuccess: false, message: 'Could not create your account.', data: null };
+      return {
+        isSuccess: false,
+        message: 'Could not create your account.',
+        data: null,
+      };
     }
   }
 
@@ -501,12 +574,20 @@ export class AuthService {
   async setAvatar(
     userId: number,
     image: string | null,
-  ): Promise<{ isSuccess: boolean; message: string; record: InfymeetUser | null }> {
+  ): Promise<{
+    isSuccess: boolean;
+    message: string;
+    record: InfymeetUser | null;
+  }> {
     if (image === null) {
       const cleared = await this.users.setAvatar(userId, null);
       return cleared
         ? { isSuccess: true, message: 'Profile photo removed', record: cleared }
-        : { isSuccess: false, message: 'Could not update your photo.', record: null };
+        : {
+            isSuccess: false,
+            message: 'Could not update your photo.',
+            record: null,
+          };
     }
 
     const value = image.trim();
@@ -532,7 +613,11 @@ export class AuthService {
     const saved = await this.users.setAvatar(userId, value);
     return saved
       ? { isSuccess: true, message: 'Profile photo updated', record: saved }
-      : { isSuccess: false, message: 'Could not save your photo.', record: null };
+      : {
+          isSuccess: false,
+          message: 'Could not save your photo.',
+          record: null,
+        };
   }
 
   /**
@@ -555,13 +640,14 @@ export class AuthService {
     const conflicts = await this.users.findConflicts(email, mobile);
     return {
       isSuccess: !conflicts.emailTaken && !conflicts.mobileTaken,
-      message: conflicts.emailTaken && conflicts.mobileTaken
-        ? 'That email and mobile number are both already registered.'
-        : conflicts.emailTaken
-          ? 'That email is already registered. Try logging in instead.'
-          : conflicts.mobileTaken
-            ? 'That mobile number is already registered to another account.'
-            : 'Available',
+      message:
+        conflicts.emailTaken && conflicts.mobileTaken
+          ? 'That email and mobile number are both already registered.'
+          : conflicts.emailTaken
+            ? 'That email is already registered. Try logging in instead.'
+            : conflicts.mobileTaken
+              ? 'That mobile number is already registered to another account.'
+              : 'Available',
       data: conflicts,
     };
   }
@@ -618,25 +704,31 @@ export class AuthService {
           OTP_TEMPLATE_ID,
         );
         if (!sent.ok) {
-          this.logger.error(`Signup SMS not accepted by gateway: ${sent.detail}`);
+          this.logger.error(
+            `Signup SMS not accepted by gateway: ${sent.detail}`,
+          );
           return {
             isSuccess: false,
-            message: 'We could not text that number right now. Please try again shortly.',
+            message:
+              'We could not text that number right now. Please try again shortly.',
             data: null,
           };
         }
       } else {
-        const result = await this.helper.sendEmail(
+        const result: unknown = await this.helper.sendEmail(
           OTP_EMAIL_TEMPLATE,
           { code },
           email.trim(),
           'Your InfyComm verification code',
         );
         if (result !== 'Email sent successfully') {
-          this.logger.error(`Verification email failed: ${JSON.stringify(result)}`);
+          this.logger.error(
+            `Verification email failed: ${JSON.stringify(result)}`,
+          );
           return {
             isSuccess: false,
-            message: 'We could not email that address right now. Please try again shortly.',
+            message:
+              'We could not email that address right now. Please try again shortly.',
             data: null,
           };
         }
@@ -645,7 +737,8 @@ export class AuthService {
       this.logger.error(`Could not send the ${channel} verification code`, err);
       return {
         isSuccess: false,
-        message: 'We could not send the code right now. Please try again shortly.',
+        message:
+          'We could not send the code right now. Please try again shortly.',
         data: null,
       };
     }
@@ -661,7 +754,12 @@ export class AuthService {
   }
 
   /** Check one channel's code and remember that the contact is proven. */
-  verifyContactCode(channel: Channel, email: string, mobile: string, code: string) {
+  verifyContactCode(
+    channel: Channel,
+    email: string,
+    mobile: string,
+    code: string,
+  ) {
     const value = channel === 'email' ? email : mobile;
     const result = this.contacts.check(channel, value, code);
 
@@ -697,7 +795,11 @@ export class AuthService {
   }> {
     const clean = email.trim();
     if (!clean) {
-      return { isSuccess: false, message: 'Please enter your email address.', data: null };
+      return {
+        isSuccess: false,
+        message: 'Please enter your email address.',
+        data: null,
+      };
     }
 
     const target = await this.users.findResetTarget(clean);
@@ -751,10 +853,13 @@ export class AuthService {
       );
 
       if (!sent.ok) {
-        this.logger.error(`Reset SMS was not accepted by the gateway: ${sent.detail}`);
+        this.logger.error(
+          `Reset SMS was not accepted by the gateway: ${sent.detail}`,
+        );
         return {
           isSuccess: false,
-          message: 'We could not send the code right now. Please try again shortly.',
+          message:
+            'We could not send the code right now. Please try again shortly.',
           data: null,
         };
       }
@@ -762,7 +867,8 @@ export class AuthService {
       this.logger.error('Could not send the password reset SMS', err);
       return {
         isSuccess: false,
-        message: 'We could not send the code right now. Please try again shortly.',
+        message:
+          'We could not send the code right now. Please try again shortly.',
         data: null,
       };
     }
@@ -796,14 +902,21 @@ export class AuthService {
 
     const record = await this.users.updatePassword(check.userId, newPassword);
     if (!record) {
-      return { isSuccess: false, message: 'Could not update your password.', data: null };
+      return {
+        isSuccess: false,
+        message: 'Could not update your password.',
+        data: null,
+      };
     }
 
     // Sign them straight in — they have just proved both the email and the phone.
     return {
       isSuccess: true,
       message: 'Password updated',
-      data: { ...this.users.toPublic(record), accessToken: this.signUserToken(record) },
+      data: {
+        ...this.users.toPublic(record),
+        accessToken: this.signUserToken(record),
+      },
     };
   }
 
@@ -817,11 +930,11 @@ export class AuthService {
 
   async newprofileloginBoth(dto: logininfoDTO) {
     try {
-      const result = await this.db.runStoredProcedure('sp_infymeet', {
+      const result = (await this.db.runStoredProcedure('sp_infymeet', {
         Type: 42,
         Mobile: dto.mobile,
         OTP: dto.otp,
-      });
+      })) as { recordsets?: unknown[][] };
       return result?.recordsets?.[0] ?? [];
     } catch (err) {
       this.logger.error('newprofileloginBoth failed', err);
@@ -829,8 +942,8 @@ export class AuthService {
     }
   }
 
-  async generateToken(payload: Record<string, any>): Promise<string> {
-    return this.jwt.sign(payload);
+  generateToken(payload: Record<string, any>): Promise<string> {
+    return Promise.resolve(this.jwt.sign(payload));
   }
 
   async verifyToken(token: string): Promise<Record<string, any>> {

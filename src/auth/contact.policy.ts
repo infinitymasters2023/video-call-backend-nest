@@ -38,10 +38,13 @@ export function emailProblem(value: string): string | null {
   const v = String(value ?? '').trim();
   if (!v) return 'Email is required.';
   if (/\s/.test(v)) return 'An email address cannot contain spaces.';
-  if (v.split('@').length !== 2) return 'That does not look like a valid email address.';
-  if (v.includes('..')) return 'An email address cannot contain two dots in a row.';
+  if (v.split('@').length !== 2)
+    return 'That does not look like a valid email address.';
+  if (v.includes('..'))
+    return 'An email address cannot contain two dots in a row.';
   if (v.length > 200) return 'That email address is too long.';
-  if (!EMAIL_RE.test(v)) return 'That does not look like a valid email address.';
+  if (!EMAIL_RE.test(v))
+    return 'That does not look like a valid email address.';
   return null;
 }
 
@@ -50,13 +53,15 @@ export function emailProblem(value: string): string | null {
  * real names use. Mirrored by `service/contact-validation.ts` in the frontend.
  */
 export function fullNameProblem(value: string): string | null {
-  const v = String(value ?? '').trim().replace(/\s+/g, ' ');
+  const v = String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ');
   if (!v) return 'Full name is required.';
   if (v.length < 2) return 'Full name must be at least 2 characters.';
   if (v.length > 80) return 'Full name must be 80 characters or fewer.';
   if (!/\p{L}/u.test(v)) return 'Full name must contain letters.';
   if (!/^[\p{L}\p{M} .'-]+$/u.test(v)) {
-    return "Full name can only use letters, spaces, dots, hyphens and apostrophes.";
+    return 'Full name can only use letters, spaces, dots, hyphens and apostrophes.';
   }
   return null;
 }
