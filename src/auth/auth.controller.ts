@@ -25,6 +25,20 @@ interface ApiResponse {
   message: string;
   data: any;
 }
+
+/** What to tell the user when a mobile OTP is not accepted. */
+function otpFailureMessage(reason: 'missing' | 'expired' | 'invalid' | 'locked'): string {
+  switch (reason) {
+    case 'expired':
+      return 'OTP expired. Please request a new one.';
+    case 'locked':
+      return 'Too many incorrect attempts. Please request a new OTP.';
+    case 'invalid':
+      return 'Invalid OTP.';
+    default:
+      return 'OTP not found or expired. Please request a new one.';
+  }
+}
 @Controller('auth')
 export class AuthController {
   constructor(
@@ -118,12 +132,14 @@ export class AuthController {
   @Get('google')
   googleAuth(
     @Query('next') next: string,
+    @Query('nonce') nonce: string,
     @Req() req: Request,
     @Res() res: Response,
   ) {
     // `next` rides along in OAuth state so a shared meeting link survives the
-    // detour through Google and the user lands back where they started.
-    const googleUrl = this.authService.getGoogleAuthUrl(next, this.originOf(req));
+    // detour through Google and the user lands back where they started. The
+    // nonce comes back too, so the browser can tell this sign-in was its own.
+    const googleUrl = this.authService.getGoogleAuthUrl(next, this.originOf(req), nonce);
 
     // Do not 302. IIS ARR rewrites Location https://accounts.google.com/...
     // into /o/oauth2/v2/auth on this host, which Nest then 404s.
@@ -143,7 +159,7 @@ export class AuthController {
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    const { next, redirectUri } = this.authService.decodeOAuthState(state);
+    const { next, redirectUri, nonce } = this.authService.decodeOAuthState(state);
     const frontend = this.frontendBase(req, redirectUri);
 
     if (error || !code) {
@@ -161,7 +177,10 @@ export class AuthController {
       if (user.picture) params.set('picture', user.picture);
       if (user.userId) params.set('userId', String(user.userId));
       if (next) params.set('next', next);
-      return this.sendBrowserTo(res, `${frontend}/auth/google-success/?${params.toString()}`);
+      if (nonce) params.set('nonce', nonce);
+      // After '#', not '?': browsers never send the fragment to a server, so
+      // the token stays out of IIS logs and Referer headers.
+      return this.sendBrowserTo(res, `${frontend}/auth/google-success/#${params.toString()}`);
     } catch (err) {
       console.error('Google callback failed', err);
       return this.sendBrowserTo(res, `${frontend}/login/?error=google_auth_failed`);
@@ -423,12 +442,11 @@ export class AuthController {
     };
   }
   /**
-   * Register or link an account.
+   * Register an email + password account.
    *
-   * Google sign-ups are trusted because the profile came from Google's token
-   * exchange. Email/password sign-ups must present the OTP that was sent to
-   * their mobile — the endpoint used to accept an `otp` field and never look
-   * at it, which meant the verification step could simply be skipped.
+   * Despite the name this no longer links Google accounts: a `googleId` in the
+   * body is ignored, because trusting it let anyone claim any account by email.
+   * Google sign-in goes through /auth/google → /auth/google/callback only.
    */
   @Post('google-login')
   async googleLogin(@Body() dto: GoogleLoginDto): Promise<ApiResponse> {
@@ -460,39 +478,39 @@ export class AuthController {
       };
     }
 
-    const stored = this.loginotpservice.getStoredOtp(otpKey);
-    if (!stored) {
-      return {
-        statusCode: 400,
-        isSuccess: false,
-        message: 'OTP not found or expired. Please request a new one.',
-        data: null,
-      };
+    const check = this.loginotpservice.check(otpKey, supplied);
+    if (!check.ok) {
+      return { statusCode: 400, isSuccess: false, message: otpFailureMessage(check.reason), data: null };
     }
-
-    if (new Date() > new Date(stored.expiresAt)) {
-      this.loginotpservice.removeStoredOtp(otpKey);
-      return { statusCode: 400, isSuccess: false, message: 'OTP expired.', data: null };
-    }
-
-    if (supplied !== String(stored.otp)) {
-      return { statusCode: 400, isSuccess: false, message: 'Invalid OTP.', data: null };
-    }
-
-    this.loginotpservice.removeStoredOtp(otpKey);
     return null;
   }
 
   @Post('newsend-email-txtmsg')
   async sendEmailTxtnewMsg(@Body() sendEmailDto: SendOTPEmailMessageDto): Promise<ApiResponse> {
     const mobile = String(sendEmailDto.mobile ?? '').trim();
-    const otp = await this.helperService.generateRandomNumber();
+    if (digitsOnly(mobile).length < 8) {
+      return { statusCode: 400, isSuccess: false, message: 'Please enter a valid mobile number.', data: null };
+    }
+
+    // Each code allows only a few guesses, so the number of codes a phone can
+    // be sent is what bounds guessing overall (and the SMS bill).
+    const wait = this.loginotpservice.resendWaitSeconds(mobileKey(mobile));
+    if (wait > 0) {
+      return {
+        statusCode: 429,
+        isSuccess: false,
+        message: `A code was sent recently. Please wait ${wait}s before requesting another.`,
+        data: { retryAfter: wait },
+      };
+    }
+
+    const otp = this.helperService.generateRandomNumber();
     const otpStr = otp.toString();
     const lastSixDigits = await this.helperService.getLastSixDigits(otpStr);
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // Expires in 5 minutes
-    console.log('value genrate ', otp)
     // Stored under the last ten digits so the verify step matches whichever
     // format it is given, and handed to the gateway in the form it expects.
+    // (The code used to be written to the console here; it is not logged.)
     this.loginotpservice.storeOtp(mobileKey(mobile), otpStr, expiresAt);
 
     // Same wording as before, now from the shared builder so the body and the
@@ -517,40 +535,17 @@ export class AuthController {
       // The same key the code was stored under.
       const otpKey = mobileKey(mobile ?? '');
 
-      const stored = this.loginotpservice.getStoredOtp(otpKey);
-
-      if (!stored) {
+      // Wrong guesses count against the code and destroy it at the limit, so
+      // it can no longer be brute-forced within its lifetime.
+      const check = this.loginotpservice.check(otpKey, otp);
+      if (!check.ok) {
         return {
           statusCode: 400,
           isSuccess: false,
-          message: 'OTP not found or expired',
+          message: otpFailureMessage(check.reason),
           data: null,
         };
       }
-
-      const { otp: storedOtp, expiresAt } = stored;
-
-      if (otp?.toString() !== storedOtp.toString()) {
-        return {
-          statusCode: 400,
-          isSuccess: false,
-          message: 'Invalid OTP',
-          data: null,
-        };
-      }
-
-      // ✅ Check if OTP expired
-      if (new Date() > new Date(expiresAt)) {
-        this.loginotpservice.removeStoredOtp(otpKey);
-        return {
-          statusCode: 400,
-          isSuccess: false,
-          message: 'OTP expired',
-          data: null,
-        };
-      }
-
-      this.loginotpservice.removeStoredOtp(otpKey);
 
       // The OTP is good; now the mobile has to belong to a real account.
       // This path only signs existing users in — creating one here would need

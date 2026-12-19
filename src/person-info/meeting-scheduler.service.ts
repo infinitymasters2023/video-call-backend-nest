@@ -19,6 +19,8 @@ export interface ScheduleMeta {
   title?: string;
   hostName?: string;
   hostEmail?: string;
+  /** The organiser's host link (carries the room's host key). Owner-only. */
+  hostLink?: string;
   emails?: string[];
   durationMinutes?: number;
   /** When the meeting itself starts — distinct from when this job runs. */
@@ -344,6 +346,10 @@ export class MeetingSchedulerService implements OnModuleInit {
   }
 
   private toPublic(job: MeetingScheduleJob) {
+    // The host link carries the room's host key, so it never leaves through
+    // here; only the owner's own scheduled list adds it back.
+    const { hostLink, ...meta } = job.meta;
+    void hostLink;
     return {
       scheduleId: job.id,
       runAt: job.meta.meetingAt ?? job.runAt,
@@ -353,7 +359,7 @@ export class MeetingSchedulerService implements OnModuleInit {
       completedAt: job.completedAt,
       error: job.error,
       result: job.result,
-      meta: job.meta,
+      meta,
     };
   }
 }

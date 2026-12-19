@@ -1,4 +1,4 @@
-import { Body, Controller, HttpStatus, Post, HttpCode, UsePipes, ValidationPipe, Get, Param, Query, Headers , OnModuleInit } from '@nestjs/common';
+import { Body, Controller, HttpStatus, Post, HttpCode, UsePipes, ValidationPipe, Get, Param, Query, Headers , OnModuleInit, ForbiddenException, Req, UseGuards } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 
 import {
@@ -12,6 +12,9 @@ import { MeetingSchedulerService } from './meeting-scheduler.service';
 import { MeetingsRepository } from 'src/meeting/meetings.repository';
 import { ScheduledJobsRepository } from 'src/meeting/scheduled-jobs.repository';
 import { AuthService } from 'src/auth/auth.service';
+import { AgentAuthService } from 'src/agent-auth/agent-auth.service';
+import { AgentPortalGuard } from 'src/agent-auth/agent-portal.guard';
+import type { AgentRequest } from 'src/agent-auth/agent-portal.guard';
 
 
 
@@ -26,20 +29,79 @@ export class PersonInfoController implements OnModuleInit {
     private readonly authService: AuthService,
     private readonly meetingsRepo: MeetingsRepository,
     private readonly jobsRepo: ScheduledJobsRepository,
+    private readonly agentAuth: AgentAuthService,
   ) { }
 
+  private static readonly NOT_SIGNED_IN = {
+    statusCode: 401,
+    isSuccess: false,
+    message: 'Please sign in again to manage your meetings.',
+    data: null,
+  };
 
+  /**
+   * Email of the account behind a bearer token, lower-cased, or null.
+   *
+   * Scheduled meetings belong to this email. It used to be taken from the
+   * request (`hostEmail`), so anyone could list, move or cancel anyone's.
+   */
+  private async signedInEmail(authorization?: string): Promise<string | null> {
+    const token = (authorization ?? '').replace(/^Bearer\s+/i, '').trim();
+    if (!token) return null;
+    try {
+      const record = await this.authService.resolveToken(token);
+      if (!record) return null;
+      const email = (this.authService.publicUser(record).email ?? '').trim().toLowerCase();
+      return email || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Does this scheduled job belong to `email`? */
+  private ownsJob(job: { meta?: { hostEmail?: string } } | null | undefined, email: string): boolean {
+    return !!job && (job.meta?.hostEmail ?? '').trim().toLowerCase() === email;
+  }
+
+
+  /**
+   * Where an agent's session starts: a link the portal signed (or a token from
+   * an earlier call to this) is exchanged for an agent token scoped to this
+   * service call and its ticket. See AgentAuthService.
+   */
   @Post('/service_call_info')
   async serviceCallInfo(
     @Body() dto: GetServiceCallDTO,
+    @Headers() headers: Record<string, string | string[] | undefined>,
   ) {
+    const qu = String(dto?.quNumber ?? '').trim();
+    const userid = String(dto?.userid ?? '').trim();
+    if (!this.agentAuth.mayOpenServiceCall(headers, { qu, userid, exp: dto?.exp, sig: dto?.sig })) {
+      throw new ForbiddenException('Open this call from the agent portal.');
+    }
 
-    return await this.personInfoService.serviceCallInfo(dto);
+    const result: any = await this.personInfoService.serviceCallInfo({ quNumber: qu, userid });
+    if (!result?.status || !result?.data) return result;
+
+    return {
+      ...result,
+      agentToken: this.agentAuth.issueToken({
+        q: qu,
+        u: userid,
+        t: String(result.data.TicketNO ?? '').trim(),
+      }),
+    };
   }
+
+  @UseGuards(AgentPortalGuard)
   @Post('/send_meeting_link')
   async sendMeetingLink(
     @Body() sendMeetingDto: SendMeetingDTO,
+    @Req() req: AgentRequest,
   ) {
+    // Invites go out in the service call's name, so only for the agent's own.
+    this.agentAuth.assertServiceCall(req.agentAccess, sendMeetingDto?.quNumber);
+
     if (sendMeetingDto.scheduleAt) {
       const runAt = new Date(sendMeetingDto.scheduleAt);
 
@@ -91,6 +153,8 @@ export class PersonInfoController implements OnModuleInit {
         data: null,
       };
     }
+    // getJobStatus never includes the host link (it carries the host key), so
+    // this stays safe to answer for the agent portal, which has no session.
 
     return {
       statusCode: 200,
@@ -311,7 +375,20 @@ export class PersonInfoController implements OnModuleInit {
   @Post('/send_custom_invite')
   async sendCustomInvite(
     @Body() dto: SendCustomInviteDTO,
+    @Headers('authorization') authorization?: string,
   ) {
+    // The organiser is whoever is signed in, never whatever `hostEmail` the
+    // request names: that email decides who can see, move and cancel the
+    // meeting, and receives its host link.
+    //
+    // Signed out (the agent portal has no account) the link can still be
+    // emailed straight away, but nothing is filed under a host and nothing is
+    // scheduled, since there would be no owner to manage it.
+    const me = await this.signedInEmail(authorization);
+    if (!me && dto.scheduleAt) return PersonInfoController.NOT_SIGNED_IN;
+    dto.hostEmail = me ?? undefined;
+    if (!me) dto.hostLink = undefined;
+
     // Log the meeting and who it went to before anything is sent, so the
     // dashboard and the free-meeting count reflect it even if delivery later
     // fails. Keyed on room id, so re-inviting does not create a second row.
@@ -377,6 +454,9 @@ export class PersonInfoController implements OnModuleInit {
           title: dto.title?.trim() || undefined,
           hostName: dto.participantName?.trim() || undefined,
           hostEmail: dto.hostEmail?.trim().toLowerCase() || undefined,
+          // Kept so the organiser's own scheduled list can hand the host key
+          // back on another device (see listScheduledMeetings).
+          hostLink: dto.hostLink || undefined,
           emails: dto.emails ?? [],
           durationMinutes:
             Number(dto.durationMinutes) > 0 ? Number(dto.durationMinutes) : 60,
@@ -497,17 +577,33 @@ export class PersonInfoController implements OnModuleInit {
    * into the table as they happen, so the two agree.
    */
   @Get('/scheduled_meetings')
-  async listScheduledMeetings(@Query('hostEmail') hostEmail?: string) {
+  async listScheduledMeetings(
+    @Headers('authorization') authorization?: string,
+  ) {
+    // Only the signed-in account's own meetings. The old `?hostEmail=` filter
+    // was optional and caller-chosen, so an empty one listed every host's
+    // meetings, links and guest emails.
+    const hostEmail = await this.signedInEmail(authorization);
+    if (!hostEmail) return PersonInfoController.NOT_SIGNED_IN;
+
     const rows = await this.jobsRepo.listForHost(hostEmail);
 
-    const data = rows.map((r: any) => {
+    const parsed = rows.map((r: any) => {
       let payload: any = {};
       try {
         payload = r.Payload ? JSON.parse(r.Payload) : {};
       } catch {
         /* a malformed payload should not hide the row */
       }
+      return { r, payload };
+    });
 
+    const data = parsed
+      // Belt and braces: the job's own organiser must match too, not just the
+      // meeting row it is attached to.
+      .filter(({ payload }) =>
+        !payload.hostEmail || String(payload.hostEmail).toLowerCase() === hostEmail)
+      .map(({ r, payload }) => {
       return {
         scheduleId: r.ScheduleGuid,
         // The stored RunAt is the reminder; people care about the meeting.
@@ -528,6 +624,9 @@ export class PersonInfoController implements OnModuleInit {
           // Only the payload knows the guests have already been emailed; the
           // row's own status stays 'scheduled' until the reminder fires.
           invitedAt: payload.invitedAt ?? null,
+          // The organiser's host link, with the room's host key, so they can
+          // start as host from another device. Owner-only by the filter above.
+          hostLink: payload.hostLink ?? null,
         },
       };
     });
@@ -536,7 +635,7 @@ export class PersonInfoController implements OnModuleInit {
     // link) would otherwise be invisible, so fold it in.
     const known = new Set(data.map((d) => String(d.scheduleId).toLowerCase()));
     const inMemory = this.meetingSchedulerService
-      .listJobs(hostEmail ? { hostEmail } : undefined)
+      .listJobs({ hostEmail })
       .filter((j) => !known.has(String(j.scheduleId).toLowerCase()));
 
     return {
@@ -559,7 +658,11 @@ export class PersonInfoController implements OnModuleInit {
   @Post('/reschedule_meeting')
   async rescheduleMeeting(
     @Body() body: { scheduleId?: string; newTime?: string; notify?: boolean },
+    @Headers('authorization') authorization?: string,
   ) {
+    const me = await this.signedInEmail(authorization);
+    if (!me) return PersonInfoController.NOT_SIGNED_IN;
+
     const scheduleId = (body?.scheduleId ?? '').trim();
     const runAt = new Date(body?.newTime ?? '');
 
@@ -574,7 +677,9 @@ export class PersonInfoController implements OnModuleInit {
     }
 
     const job = this.meetingSchedulerService.getJobStatus(scheduleId);
-    if (!job) {
+    // Someone else's meeting answers exactly like a missing one, so ids cannot
+    // be probed.
+    if (!job || !this.ownsJob(job, me)) {
       return { statusCode: 404, isSuccess: false, message: 'That scheduled meeting no longer exists.', data: null };
     }
 
@@ -617,14 +722,20 @@ export class PersonInfoController implements OnModuleInit {
 
   /** Cancel a scheduled meeting and withdraw the calendar event. */
   @Post('/cancel_meeting')
-  async cancelMeeting(@Body() body: { scheduleId?: string; notify?: boolean }) {
+  async cancelMeeting(
+    @Body() body: { scheduleId?: string; notify?: boolean },
+    @Headers('authorization') authorization?: string,
+  ) {
+    const me = await this.signedInEmail(authorization);
+    if (!me) return PersonInfoController.NOT_SIGNED_IN;
+
     const scheduleId = (body?.scheduleId ?? '').trim();
     if (!scheduleId) {
       return { statusCode: 400, isSuccess: false, message: 'scheduleId is required', data: null };
     }
 
     const job = this.meetingSchedulerService.getJobStatus(scheduleId);
-    if (!job) {
+    if (!job || !this.ownsJob(job, me)) {
       return { statusCode: 404, isSuccess: false, message: 'That scheduled meeting no longer exists.', data: null };
     }
 
@@ -940,8 +1051,22 @@ export class PersonInfoController implements OnModuleInit {
         ? `Invitation: ${title.trim()}`
         : `${inviterName} has invited you to a video meeting`);
 
+    // Whatever the caller typed is placed in HTML that sendEmail also compiles
+    // as a Handlebars template: escape the HTML specials, and the braces so a
+    // `{{` in a message can't be read as template syntax.
+    const esc = (value: string) =>
+      value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
+        .replace(/\{/g, '&#123;')
+        .replace(/\}/g, '&#125;');
+    const inviterHtml = esc(inviterName);
+
     const titleBlock = title?.trim()
-      ? `<p style="margin:0 0 8px"><strong>Meeting:</strong> ${title.trim()}</p>`
+      ? `<p style="margin:0 0 8px"><strong>Meeting:</strong> ${esc(title.trim())}</p>`
       : '';
 
     // Always show the scheduled meeting time when available (independent of
@@ -968,20 +1093,20 @@ export class PersonInfoController implements OnModuleInit {
     // Only render the inviter's custom message; the standard invite line below
     // is the single source of the "you're invited" sentence (no duplication).
     const messageBlock = message?.trim()
-      ? `<p style="margin:0 0 12px">${message.trim().replace(/\n/g, '<br>')}</p>`
+      ? `<p style="margin:0 0 12px">${esc(message.trim()).replace(/\r?\n/g, '<br>')}</p>`
       : '';
 
     const template = `
       <div dir="ltr">
         <p>Hello,</p>
-        <p><strong>${inviterName}</strong> has invited you to a video meeting on InfyMeet.</p>
+        <p><strong>${inviterHtml}</strong> has invited you to a video meeting on InfyMeet.</p>
         ${titleBlock}
         ${whenBlock}
         ${messageBlock}
-        <p>📍 Meeting Link: <a href="${meetingLink}">Click here to join</a></p>
+        <p>📍 Meeting Link: <a href="${esc(meetingLink)}">Click here to join</a></p>
         <p>
           Regards<br>
-          ${inviterName}<br>
+          ${inviterHtml}<br>
           Infinity Assurance Solutions Pvt. Ltd.
         </p>
       </div>
@@ -1021,6 +1146,35 @@ export class PersonInfoController implements OnModuleInit {
       cc.length > 0 ? cc.join(', ') : undefined,
       icalEvent,
     );
+
+    // sendEmail hands back the transport error rather than throwing, so a
+    // failed send has to be caught here — it used to be reported as success.
+    // One message goes to everyone, so when it fails nobody got it.
+    if (emailRes !== 'Email sent successfully') {
+      console.error('Invite email was not sent', emailRes);
+      const rejectedRaw = (emailRes as { rejected?: unknown } | undefined)?.rejected;
+      const rejected = Array.isArray(rejectedRaw)
+        ? rejectedRaw.map((r) => String(r).trim().toLowerCase())
+        : [];
+      const notSent = [...emails, ...cc];
+      const failureFor = (address: string) => ({
+        message: rejected.includes(address)
+          ? 'Address rejected by the mail server'
+          : 'Email not sent',
+      });
+      return {
+        statusCode: 502,
+        isSuccess: false,
+        message:
+          notSent.length === 1
+            ? `The invite email could not be sent to ${notSent[0]}. Please try again.`
+            : `The invite email could not be sent to ${notSent.length} recipients. Please try again.`,
+        data: [
+          ...emails.map((e) => ({ type: 'to', recipients: [e], isSuccess: failureFor(e) })),
+          ...cc.map((e) => ({ type: 'cc', recipients: [e], isSuccess: failureFor(e) })),
+        ],
+      };
+    }
 
     return {
       statusCode: 200,
@@ -1191,6 +1345,11 @@ export class PersonInfoController implements OnModuleInit {
   async testWhatsapp(
     @Body() body: TestWhatsappDto,
   ) {
+    // A test hook that messages any number at the company's expense. Off
+    // unless a test server explicitly turns it on.
+    if (String(process.env.ENABLE_TEST_ENDPOINTS ?? '').toLowerCase() !== 'true') {
+      return { success: false, error: 'Not found' };
+    }
     if (!body?.mobile) {
       return {
         success: false,
@@ -1223,13 +1382,17 @@ export class PersonInfoController implements OnModuleInit {
     }
   }
 
+  @UseGuards(AgentPortalGuard)
   @Get('customer-info')
   async getCustomerInfoByTicketNo(
 
     @Query('ticketNo')
     ticketNo: string,
 
+    @Req() req: AgentRequest,
+
   ) {
+    this.agentAuth.assertTicket(req.agentAccess, ticketNo);
 
     return await this.personInfoService
       .getCustomerInfoByTicketNo(
@@ -1237,15 +1400,19 @@ export class PersonInfoController implements OnModuleInit {
       );
   }
 
+  @UseGuards(AgentPortalGuard)
   @Get('assigned-technicians')
   async getAssignedTechniciansByTicketNo(
     @Query('ticketNo')
     ticketNo: string,
+    @Req() req: AgentRequest,
   ) {
+    this.agentAuth.assertTicket(req.agentAccess, ticketNo);
     return this.personInfoService.getAssignedTechniciansByTicketNo(
       ticketNo,
     );
   }
+  @UseGuards(AgentPortalGuard)
   @Post('video-call-request')
   async createVideoCall(
     @Body() payload: {
@@ -1257,7 +1424,9 @@ export class PersonInfoController implements OnModuleInit {
       receiverName: string;
       videoCallType: string;
     },
+    @Req() req: AgentRequest,
   ) {
+    this.agentAuth.assertTicket(req.agentAccess, payload?.ticketNo);
     return this.personInfoService.createVideoCall(
       payload,
     );
@@ -1267,9 +1436,19 @@ export class PersonInfoController implements OnModuleInit {
     @Query('email') email?: string,
     @Query('mobile') mobile?: string,
     @Headers('authorization') authorization?: string,
+    @Headers() headers: Record<string, string | string[] | undefined> = {},
   ) {
-    let resolvedEmail = email?.trim() || undefined
-    let resolvedMobile = mobile?.trim() || undefined
+    // Looking someone up by email or mobile is for the portal's server (shared
+    // key). Anyone else gets only their own record, from their login token.
+    const access = this.agentAuth.access(headers);
+    const mayLookUpOthers = access?.kind === 'open' || access?.kind === 'server';
+
+    let resolvedEmail = mayLookUpOthers ? email?.trim() || undefined : undefined
+    let resolvedMobile = mayLookUpOthers ? mobile?.trim() || undefined : undefined
+
+    if (!mayLookUpOthers && !authorization?.startsWith('Bearer ')) {
+      throw new ForbiddenException('Sign in to see your profile.');
+    }
 
     if (!resolvedEmail && !resolvedMobile && authorization?.startsWith('Bearer ')) {
       try {

@@ -7,6 +7,18 @@ export class GetServiceCallDTO {
 
   @ApiProperty()
   userid?: string;
+
+  @ApiProperty({
+    required: false,
+    description: "Expiry of the portal's signed link, Unix seconds (its `exp` parameter).",
+  })
+  exp?: string;
+
+  @ApiProperty({
+    required: false,
+    description: 'hex HMAC-SHA256(AGENT_PORTAL_API_KEY, "<qu>|<userid>|<exp>") from the link.',
+  })
+  sig?: string;
 }
 
 

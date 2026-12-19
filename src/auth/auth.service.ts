@@ -42,6 +42,24 @@ const OTP_EMAIL_TEMPLATE = `
  */
 const MAX_AVATAR_CHARS = 1_400_000;
 
+/** Shape of the browser's sign-in nonce (hex from the frontend). */
+const OAUTH_NONCE = /^[A-Za-z0-9_-]{16,128}$/;
+
+/**
+ * A same-site path, and nothing a browser could read as another host.
+ *
+ * Browsers treat `\` as `/` and drop tabs and newlines, so `/\evil.com` and
+ * `/<tab>/evil.com` both mean `//evil.com`; a leading-`/`-but-not-`//` check
+ * let them through.
+ */
+export function isSafeNextPath(value: string): boolean {
+  return (
+    value.startsWith('/') &&
+    !value.startsWith('//') &&
+    !/[\\\u0000-\u001f\u007f]/.test(value)
+  );
+}
+
 export type GoogleUserProfile = {
   sub: string;
   email?: string;
@@ -135,7 +153,7 @@ export class AuthService {
     return `${apiBase}/auth/google/callback`;
   }
 
-  getGoogleAuthUrl(next?: string, requestOrigin?: string): string {
+  getGoogleAuthUrl(next?: string, requestOrigin?: string, nonce?: string): string {
     const clientId = this.config.getOrThrow<string>('GOOGLE_CLIENT_ID');
     const redirectUri = this.getRedirectUri(requestOrigin);
 
@@ -151,7 +169,7 @@ export class AuthService {
     // Google requires the redirect_uri on the token exchange to be byte-identical
     // to the one on the auth request, so the exact string travels in `state`
     // rather than being derived a second time and risking a mismatch.
-    params.set('state', this.encodeOAuthState(next, redirectUri));
+    params.set('state', this.encodeOAuthState(next, redirectUri, nonce));
 
     return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
   }
@@ -160,12 +178,21 @@ export class AuthService {
    * Pack the post-login destination into the OAuth `state` parameter.
    *
    * Only same-site paths are carried, so a crafted `next` cannot turn the
-   * callback into an open redirect to another host.
+   * callback into an open redirect to another host. The browser's nonce rides
+   * along and comes back to the sign-in page, which refuses a sign-in it did
+   * not start.
    */
-  private encodeOAuthState(next: string | undefined, redirectUri: string): string {
-    const safeNext = next && next.startsWith('/') && !next.startsWith('//') ? next : '';
-    return Buffer.from(JSON.stringify({ n: safeNext, r: redirectUri }), 'utf8')
-      .toString('base64url');
+  private encodeOAuthState(
+    next: string | undefined,
+    redirectUri: string,
+    nonce?: string,
+  ): string {
+    const safeNext = next && isSafeNextPath(next) ? next : '';
+    const safeNonce = nonce && OAUTH_NONCE.test(nonce) ? nonce : undefined;
+    return Buffer.from(
+      JSON.stringify({ n: safeNext, r: redirectUri, ...(safeNonce ? { c: safeNonce } : {}) }),
+      'utf8',
+    ).toString('base64url');
   }
 
   /**
@@ -174,24 +201,22 @@ export class AuthService {
    * Tolerates the older plain-path format so a sign-in already in flight when
    * this deployed still completes instead of dead-ending.
    */
-  decodeOAuthState(state?: string): { next: string; redirectUri: string } {
-    if (!state) return { next: '', redirectUri: '' };
+  decodeOAuthState(state?: string): { next: string; redirectUri: string; nonce: string } {
+    if (!state) return { next: '', redirectUri: '', nonce: '' };
     try {
       const raw = Buffer.from(state, 'base64url').toString('utf8');
 
       if (raw.startsWith('{')) {
-        const parsed = JSON.parse(raw) as { n?: string; r?: string };
-        const next =
-          parsed.n && parsed.n.startsWith('/') && !parsed.n.startsWith('//')
-            ? parsed.n
-            : '';
-        return { next, redirectUri: parsed.r || '' };
+        const parsed = JSON.parse(raw) as { n?: string; r?: string; c?: string };
+        const next = parsed.n && isSafeNextPath(parsed.n) ? parsed.n : '';
+        const nonce = parsed.c && OAUTH_NONCE.test(parsed.c) ? parsed.c : '';
+        return { next, redirectUri: parsed.r || '', nonce };
       }
 
-      const legacy = raw.startsWith('/') && !raw.startsWith('//') ? raw : '';
-      return { next: legacy, redirectUri: '' };
+      const legacy = isSafeNextPath(raw) ? raw : '';
+      return { next: legacy, redirectUri: '', nonce: '' };
     } catch {
-      return { next: '', redirectUri: '' };
+      return { next: '', redirectUri: '', nonce: '' };
     }
   }
 
@@ -357,22 +382,11 @@ export class AuthService {
     }
 
     try {
-      if (dto.googleId) {
-        const record = await this.users.upsertGoogleUser({
-          googleId: dto.googleId,
-          email,
-          fullName,
-        });
-        if (!record) {
-          return { isSuccess: false, message: 'Could not link that Google account.', data: null };
-        }
-        return {
-          isSuccess: true,
-          message: 'Google account linked',
-          data: { ...this.users.toPublic(record), accessToken: this.signUserToken(record) },
-        };
-      }
-
+      // A client-supplied `googleId` is deliberately ignored. Linking used to
+      // happen right here on the strength of that field alone, matched by email,
+      // which let anyone take over any account by naming its address. A Google
+      // identity is only ever trusted from the server-side code exchange in
+      // loginWithGoogleCode; this endpoint is email + password signup only.
       if (!dto.password) {
         return { isSuccess: false, message: 'Password is required.', data: null };
       }

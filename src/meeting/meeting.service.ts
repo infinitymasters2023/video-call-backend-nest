@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { MeetingsRepository } from './meetings.repository';
 import { AuthService } from 'src/auth/auth.service';
+import { RoomKeysService } from './room-keys.service';
 
 @Injectable()
 export class MeetingService {
@@ -11,6 +12,7 @@ export class MeetingService {
   constructor(
     private readonly repo: MeetingsRepository,
     private readonly auth: AuthService,
+    private readonly keys: RoomKeysService,
   ) {}
 
   /**
@@ -40,7 +42,9 @@ export class MeetingService {
     // be able to stall, or fail, the creation of a meeting.
     void this.logMeeting(roomId, data, authorization);
 
-    return meeting;
+    // The host key goes to the creator only. It is not kept in the map above,
+    // because GET /meeting/:roomId hands that object to anyone with the id.
+    return { ...meeting, hostKey: this.keys.hostKeyFor(roomId) };
   }
 
   private async logMeeting(

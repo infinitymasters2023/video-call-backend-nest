@@ -14,6 +14,7 @@ import { SubscriptionService } from './subscription.service';
 import { MeetingsRepository } from 'src/meeting/meetings.repository';
 import { BillingController } from './billing.controller';
 import { BillingService } from './billing.service';
+import { jwtSecret } from 'src/config/secrets';
 
 @Module({
   imports: [
@@ -26,10 +27,9 @@ import { BillingService } from './billing.service';
       useFactory: (config: ConfigService) => {
         const expires = config.get<string>('ACCESS_TOKEN_EXPIRED') || '1h';
         return {
-          secret:
-            config.get<string>('JWT_SECRET') ||
-            config.get<string>('ACCESS_TOKEN_SECRET_KEY') ||
-            'change-me',
+          // Throws at startup when unset or a placeholder: a guessable signing
+          // key lets anyone mint a login token for any account.
+          secret: jwtSecret(config),
           signOptions: {
             expiresIn: expires as `${number}${'h' | 'd' | 'm' | 's'}`,
           },

@@ -7,15 +7,26 @@ import {
 import { DatabaseService } from 'src/database/database.service';
 import { GetServiceCallDTO, VideoCallDto } from './personinfo.dtos';
 import axios from 'axios';
+import { ConfigService } from '@nestjs/config';
+import { optionalSetting } from 'src/config/secrets';
 
 
 @Injectable()
 export class PersonInfoService {
   private readonly logger = new Logger(DatabaseService.name);
+  /** Bearer token for the service-engineer API (SERVICE_ENGINEER_API_TOKEN). */
+  private readonly serviceEngineerToken: string;
+
   constructor(
     private readonly db: DatabaseService,
-
-  ) { }
+    config: ConfigService,
+  ) {
+    this.serviceEngineerToken = optionalSetting(
+      config,
+      'SERVICE_ENGINEER_API_TOKEN',
+      'creating service-engineer video-call requests',
+    );
+  }
   async serviceCallInfo(dto: GetServiceCallDTO) {
     try {
 
@@ -168,8 +179,7 @@ export class PersonInfoService {
   }
   async createVideoCall(payload: VideoCallDto) {
     try {
-      const token =
-        'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJtb2JpbGVObyI6IjgwNzc3MjE0ODUiLCJ0ZWNobmljaWFuSWQiOjIyMywidGVjaG5pY2lhbk5hbWUiOiJBbWFuIFNpbmdoIiwiaWF0IjoxNzgxODQ0NzUwfQ.4U_lV0t9bVlhh4d3D8u203UJIBsRNLLW3gODeLA7s6M';
+      const token = this.serviceEngineerToken;
 
       const response = await axios.post(
         'https://serviceengineerapi.infyshield.com/video-call/request',

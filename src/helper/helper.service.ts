@@ -1,26 +1,30 @@
 /* eslint-disable prettier/prettier */
 import { Injectable } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt/dist/jwt.service';
+import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
 import * as handlebars from 'handlebars';
 import axios from 'axios';
+import { randomInt } from 'crypto';
 import { IMessageSetOptions } from 'node-imap';
+import { optionalSetting } from 'src/config/secrets';
 @Injectable()
 export class HelperService {
     private transporter: nodemailer.Transporter;
-    private readonly apiUrl = 'https://api.mobilnxt.in/api/push';
-    private readonly apiKey = 'f2fdee93271556e428dd9507b3da7235';
-    private readonly senderId = 'InfSLD';
-    private readonly route = '12'; // You can adjust the route as needed
-    // private readonly jwtService: JwtService;
-    constructor() {
-        // Create a transporter using SMTP transport
+    /** SMS gateway access key (SMS_ACCESS_KEY). */
+    private readonly smsAccessKey: string;
+    /** Address mail is sent from (SMTP_FROM, else SMTP_USER). */
+    private readonly mailFrom: string;
+
+    constructor(config: ConfigService) {
+        // Credentials come from the environment; they used to be literals here.
+        const smtpUser = optionalSetting(config, 'SMTP_USER', 'sending email');
+        const smtpPass = optionalSetting(config, 'SMTP_PASS', 'sending email');
+        this.mailFrom = config.get<string>('SMTP_FROM')?.trim() || smtpUser;
+        this.smsAccessKey = optionalSetting(config, 'SMS_ACCESS_KEY', 'sending SMS');
+
         this.transporter = nodemailer.createTransport({
-            service: 'Gmail', // e.g., 'Gmail', 'Outlook'
-            auth: {
-                user: 'no-reply@infinityassurance.com', // Your email address
-                pass: 'mlas jsej cdzd fmdc', // Your email password or app-specific password
-            },
+            service: config.get<string>('SMTP_SERVICE')?.trim() || 'Gmail',
+            auth: { user: smtpUser, pass: smtpPass },
         });
     }
     /*======== Message Service ============*/
@@ -69,7 +73,7 @@ export class HelperService {
             cc?: string | string[];
             icalEvent?: { method?: string; filename?: string; content: string };
         } = {
-            from: 'no-reply@infinityassurance.com',
+            from: this.mailFrom,
             to,
             subject,
             html: compiledTemplate,
@@ -96,10 +100,9 @@ export class HelperService {
         }
     }
 
+    /** A 6-digit one-time code from the OS's secure random source. */
     generateRandomNumber(): number {
-        const min = 100000;
-        const max = 999999;
-        return Math.floor(Math.random() * (max - min + 1)) + min;
+        return randomInt(100000, 1000000);
     }
 
     /**
@@ -117,7 +120,7 @@ export class HelperService {
     ): Promise<{ ok: boolean; detail: string }> {
         const response = await axios.get('https://api.mobilnxt.in/api/push', {
             params: {
-                accesskey: 'uW9h2HHRlctDRlGwOQKEicLgsgBi2V',
+                accesskey: this.smsAccessKey,
                 to: number,
                 text: message,
                 from: 'ISHILD',
@@ -160,7 +163,7 @@ export class HelperService {
         try {
             const response = await axios.get('https://api.mobilnxt.in/api/push', {
                 params: {
-                    accesskey: 'uW9h2HHRlctDRlGwOQKEicLgsgBi2V',
+                    accesskey: this.smsAccessKey,
                     to: number,
                     text: message,
                     from: 'ISHILD',

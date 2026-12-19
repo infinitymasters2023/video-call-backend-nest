@@ -1,6 +1,7 @@
 import { NestFactory } from '@nestjs/core';
 
 import { AppModule } from './app.module';
+import { AgentAuthService } from './agent-auth/agent-auth.service';
 
 import {
   SwaggerModule,
@@ -93,8 +94,15 @@ async function bootstrap() {
   // STATIC DOCUMENT FOLDER
   // =========================
 
+  // Ticket recordings and captures: the shared key or an agent token, like
+  // the other agent-portal endpoints (open until AGENT_PORTAL_API_KEY is set).
+  const agentAuth = app.get(AgentAuthService);
   app.use(
     '/Documents',
+    (req: express.Request, res: express.Response, next: express.NextFunction) => {
+      if (agentAuth.access(req.headers)) return next();
+      res.status(403).json({ statusCode: 403, message: 'Open this from the agent portal.' });
+    },
     express.static(
       'F:/documents/videocall',
     ),

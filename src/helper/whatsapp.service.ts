@@ -1,19 +1,27 @@
 import { Injectable } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { firstValueFrom } from 'rxjs';
+import { ConfigService } from '@nestjs/config';
+import { optionalSetting } from 'src/config/secrets';
 
 @Injectable()
 export class WhatsappService {
+    /** AiSensy project API key (WHATSAPP_API_KEY); it used to be a literal here. */
+    private readonly apiKey: string;
+
     constructor(
         private readonly httpService: HttpService,
-    ) { }
+        config: ConfigService,
+    ) {
+        this.apiKey = optionalSetting(config, 'WHATSAPP_API_KEY', 'sending WhatsApp messages');
+    }
 
     async sendMeetingLink(
         mobile: string,
         meetingLink: string,
     ) {
         try {
-            const apiKey = 'e65cec710cb4ae44d27b0';
+            const apiKey = this.apiKey;
             const projectId = '671f5ab71e0f320bf9a1aae3';
 
 

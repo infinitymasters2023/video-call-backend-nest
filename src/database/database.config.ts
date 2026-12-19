@@ -1,23 +1,22 @@
 import * as sql from 'mssql';
 import { ConfigService } from '@nestjs/config';
+import { requireSetting } from 'src/config/secrets';
 
+/**
+ * Connection settings come from the environment only. There are no fallback
+ * credentials: a server without its env file now fails at startup with the
+ * missing key named, instead of silently using values that were in git.
+ */
 export const getDbConfig = (
     configService: ConfigService,
 ): sql.config => ({
-    user:
-        configService.get<string>('DB_USER') || 'azure-sa',
+    user: requireSetting(configService, 'DB_USER'),
 
-    password:
-        configService.get<string>('DB_PASS') ||
-        'ugsf127ghFHSD86dfsDS',
+    password: requireSetting(configService, 'DB_PASS'),
 
-    database:
-        configService.get<string>('DB_NAME') ||
-        'IAPL',
+    database: requireSetting(configService, 'DB_NAME'),
 
-    server:
-        configService.get<string>('DB_HOST') ||
-        '192.168.1.13',
+    server: requireSetting(configService, 'DB_HOST'),
 
     options: {
         encrypt: false,

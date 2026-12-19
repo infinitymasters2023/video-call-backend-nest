@@ -106,10 +106,15 @@ export class MeetingsRepository {
         BEGIN
           -- Fill in anything the first write did not know yet (a room is often
           -- created before its title, schedule or host are settled).
+          --
+          -- The host is set once and never replaced, and once a meeting has a
+          -- host only that host may change it. Any caller used to be able to
+          -- overwrite HostEmail, and the scheduled-meetings list is filtered on
+          -- it, so re-inviting to someone else's room took their meeting over.
           UPDATE dbo.infymeet_meetings
-          SET HostUserID      = COALESCE(@ResolvedHost, HostUserID),
+          SET HostUserID      = COALESCE(HostUserID, @ResolvedHost),
               HostName        = COALESCE(NULLIF(@HostName, ''), HostName),
-              HostEmail       = COALESCE(NULLIF(@HostEmail, ''), HostEmail),
+              HostEmail       = COALESCE(NULLIF(HostEmail, ''), NULLIF(@HostEmail, '')),
               Title           = COALESCE(NULLIF(@Title, ''), Title),
               MeetingLink     = COALESCE(NULLIF(@MeetingLink, ''), MeetingLink),
               HostLink        = COALESCE(NULLIF(@HostLink, ''), HostLink),
@@ -118,7 +123,13 @@ export class MeetingsRepository {
               DurationMinutes = COALESCE(@DurationMinutes, DurationMinutes),
               TicketNo        = COALESCE(NULLIF(@TicketNo, ''), TicketNo),
               UpdatedDate     = GETDATE()
-          WHERE MeetingID = @MeetingID;
+          WHERE MeetingID = @MeetingID
+            AND (NULLIF(HostEmail, '') IS NULL
+                 OR HostEmail = CAST(@HostEmail AS NVARCHAR(200)));
+
+          -- Not this caller's meeting: hand back no id, so nothing (invitee
+          -- rows, scheduled jobs) gets attached to it.
+          IF @@ROWCOUNT = 0 SET @MeetingID = NULL;
         END
 
         SELECT @MeetingID AS MeetingID;
