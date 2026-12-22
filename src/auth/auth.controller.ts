@@ -254,7 +254,16 @@ export class AuthController {
           'ECONNREFUSED',
           'ENOTOPEN',
         ].includes(e?.code ?? '');
-      const reason = dbDown ? 'server_unavailable' : 'google_auth_failed';
+      // A secret that is missing or that Google rejects is a server setup
+      // problem, not something the user can fix by trying again.
+      const text = String((err as Error)?.message ?? '');
+      const notConfigured =
+        /invalid_client|unauthorized_client|GOOGLE_CLIENT_(ID|SECRET)/.test(text);
+      const reason = dbDown
+        ? 'server_unavailable'
+        : notConfigured
+          ? 'google_not_configured'
+          : 'google_auth_failed';
       return this.sendBrowserTo(res, `${frontend}/login/?error=${reason}`);
     }
   }

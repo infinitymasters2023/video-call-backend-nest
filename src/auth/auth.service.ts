@@ -1,4 +1,9 @@
-import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnApplicationBootstrap,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { DatabaseService } from 'src/database/database.service';
@@ -80,7 +85,52 @@ export type GoogleUserProfile = {
 };
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnApplicationBootstrap {
+  /**
+   * Say at startup whether Google sign-in can finish on this server.
+   *
+   * Google accepts the client id and redirect on its own, so a missing or wrong
+   * GOOGLE_CLIENT_SECRET only shows up after the user has picked an account.
+   * Swapping a deliberately fake code tells the two apart without a login:
+   * Google answers `invalid_grant` when the secret is right and
+   * `invalid_client` when it is wrong. Runs in the background.
+   */
+  onApplicationBootstrap(): void {
+    const id = this.config.get<string>('GOOGLE_CLIENT_ID')?.trim();
+    const secret = this.config.get<string>('GOOGLE_CLIENT_SECRET')?.trim();
+    if (!id || !secret) {
+      this.logger.error(
+        `Google: NOT READY — ${!id ? 'GOOGLE_CLIENT_ID' : 'GOOGLE_CLIENT_SECRET'} is not set in this server's .env.`,
+      );
+      return;
+    }
+    void fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: 'startup-check',
+        client_id: id,
+        client_secret: secret,
+        redirect_uri: this.getRedirectUri(),
+        grant_type: 'authorization_code',
+      }).toString(),
+    })
+      .then((r) => r.json() as Promise<{ error?: string }>)
+      .then((body) => {
+        if (body?.error === 'invalid_client' || body?.error === 'unauthorized_client') {
+          this.logger.error(
+            `Google: NOT READY — Google rejected GOOGLE_CLIENT_SECRET (${body.error}). ` +
+              'Copy the secret for this client id from Google Cloud Console → Credentials into .env.',
+          );
+        } else {
+          this.logger.log(`Google: READY (callback ${this.getRedirectUri()}).`);
+        }
+      })
+      .catch((err: Error) =>
+        this.logger.error(`Google: NOT READY — cannot reach Google (${err.message}).`),
+      );
+  }
+
   private readonly logger = new Logger(AuthService.name);
 
   constructor(

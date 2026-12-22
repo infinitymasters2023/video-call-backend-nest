@@ -1,6 +1,6 @@
 /* eslint-disable prettier/prettier */
 /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access */
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createTransport, type Transporter } from 'nodemailer';
 import * as handlebars from 'handlebars';
@@ -18,7 +18,7 @@ type EmailSendFailure = {
 };
 
 @Injectable()
-export class HelperService {
+export class HelperService implements OnApplicationBootstrap {
     private readonly logger = new Logger(HelperService.name);
     private transporter: Transporter;
     /** SMS gateway access key (SMS_ACCESS_KEY). */
@@ -33,11 +33,57 @@ export class HelperService {
         this.mailFrom = config.get<string>('SMTP_FROM')?.trim() || smtpUser;
         this.smsAccessKey = optionalSetting(config, 'SMS_ACCESS_KEY', 'sending SMS');
 
-        this.transporter = createTransport({
-            service: config.get<string>('SMTP_SERVICE')?.trim() || 'Gmail',
-            auth: { user: smtpUser, pass: smtpPass },
-        });
+        // SMTP_HOST / SMTP_PORT are optional. Without them the named service is
+        // used (Gmail = smtp.gmail.com:465). Setting SMTP_PORT=587 helps on
+        // servers whose firewall blocks 465.
+        const smtpHost = config.get<string>('SMTP_HOST')?.trim();
+        const smtpPort = Number(config.get<string>('SMTP_PORT')?.trim() || 0);
+        const auth = { user: smtpUser, pass: smtpPass };
+        this.transporter =
+            smtpHost || smtpPort
+                ? createTransport({
+                      host: smtpHost || 'smtp.gmail.com',
+                      port: smtpPort || 465,
+                      secure: (smtpPort || 465) === 465,
+                      requireTLS: (smtpPort || 465) !== 465,
+                      auth,
+                  })
+                : createTransport({
+                      service: config.get<string>('SMTP_SERVICE')?.trim() || 'Gmail',
+                      auth,
+                  });
     }
+    /**
+     * Say at startup whether email and SMS can actually work here.
+     *
+     * Otherwise a server with a missing or wrong SMTP login only finds out when
+     * someone tries to sign up and gets "We could not email that address".
+     * Runs in the background, so it never delays or stops startup.
+     */
+    /** HelperService is provided in more than one module; check once per process. */
+    private static startupChecked = false;
+
+    onApplicationBootstrap(): void {
+        if (HelperService.startupChecked) return;
+        HelperService.startupChecked = true;
+
+        if (!this.smsAccessKey) {
+            this.logger.error('SMS: NOT READY — SMS_ACCESS_KEY is not set, so mobile OTPs will not be sent.');
+        } else {
+            this.logger.log('SMS: access key present.');
+        }
+
+        void this.transporter
+            .verify()
+            .then(() => this.logger.log(`Email: READY (logged in as ${this.mailFrom || 'unknown'}).`))
+            .catch((err: { code?: string; responseCode?: number; message?: string }) => {
+                this.logger.error(
+                    `Email: NOT READY — ${err?.code ?? ''} ${err?.responseCode ?? ''} ${err?.message ?? 'unknown error'}`.trim() +
+                    '. Check SMTP_USER / SMTP_PASS in this server\'s .env (and .env.production, which wins over .env).',
+                );
+            });
+    }
+
     /*======== Message Service ============*/
     getAvailableLanguages(): string[] {
         return ['en'];

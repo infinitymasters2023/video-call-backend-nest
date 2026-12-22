@@ -51,6 +51,70 @@ try {
     Pop-Location
 }
 
+# 3b. Settings. The live folder keeps its own env files, so a setting the code
+# started reading from the environment (SMTP, SMS, ...) is simply absent there
+# and that feature fails on live only. Fill in what is missing or still a
+# template placeholder from the repo's .env. A real live value is never
+# replaced, and only key names are printed, never values.
+Write-Host "3b   Checking live settings"
+function Read-EnvFile([string]$path) {
+    $map = [ordered]@{}
+    if (Test-Path $path) {
+        foreach ($line in Get-Content $path) {
+            if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$') {
+                $map[$Matches[1]] = $Matches[2].Trim().Trim('"').Trim("'")
+            }
+        }
+    }
+    return $map
+}
+function Test-Placeholder([string]$value) {
+    return [string]::IsNullOrWhiteSpace($value) -or
+        $value -match '^(replace-with.*|your-.*|change-?me|secret|password|no-reply@example\.com|.*@example\.com)$'
+}
+
+$repoEnv = Read-EnvFile (Join-Path $repo '.env')
+# Same order Nest's ConfigModule reads them in: the first file that sets a key wins.
+$liveFiles = @('.env.production', '.env.local', '.env') | ForEach-Object { Join-Path $live $_ }
+$liveEnvs = @{}
+foreach ($f in $liveFiles) { $liveEnvs[$f] = Read-EnvFile $f }
+
+# Features that fail on live without these.
+$needed = @('SMTP_USER', 'SMTP_PASS', 'SMS_ACCESS_KEY', 'JWT_SECRET', 'DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASS',
+            'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'WHATSAPP_API_KEY')
+$filled = @(); $stillMissing = @()
+foreach ($key in $needed) {
+    # Which live file decides this key, and with what value?
+    $decidingFile = $null
+    foreach ($f in $liveFiles) { if ($liveEnvs[$f].Contains($key)) { $decidingFile = $f; break } }
+    $liveValue = if ($decidingFile) { $liveEnvs[$decidingFile][$key] } else { '' }
+    if (-not (Test-Placeholder $liveValue)) { continue }
+
+    $repoValue = if ($repoEnv.Contains($key)) { $repoEnv[$key] } else { '' }
+    if (Test-Placeholder $repoValue) { $stillMissing += $key; continue }
+
+    $target = if ($decidingFile) { $decidingFile } else { Join-Path $live '.env' }
+    if (Test-Path $target) {
+        $lines = @(Get-Content $target)
+        $pattern = '^\s*' + [regex]::Escape($key) + '\s*='
+        if ($lines | Where-Object { $_ -match $pattern }) {
+            $lines = $lines | ForEach-Object { if ($_ -match $pattern) { "$key=$repoValue" } else { $_ } }
+        } else {
+            $lines += "$key=$repoValue"
+        }
+    } else {
+        $lines = @("$key=$repoValue")
+    }
+    # UTF-8 without a BOM: a BOM would glue itself to the first key's name.
+    [System.IO.File]::WriteAllLines($target, [string[]]$lines, (New-Object System.Text.UTF8Encoding($false)))
+    $filled += "$key ($(Split-Path $target -Leaf))"
+}
+if ($filled.Count) { Write-Host ("     Filled in: " + ($filled -join ', ')) } else { Write-Host "     Nothing to fill in." }
+if ($stillMissing.Count) {
+    Write-Warning ("Not set on live or in $repo\.env: " + ($stillMissing -join ', ') +
+        ". Add them to $live\.env by hand; the features that use them will fail until then.")
+}
+
 # 4. Restart and check that the new code is what is running.
 Write-Host "4/4 Restarting $pm2Name"
 pm2 restart $pm2Name
