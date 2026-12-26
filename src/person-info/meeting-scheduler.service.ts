@@ -296,16 +296,24 @@ export class MeetingSchedulerService implements OnModuleInit {
     return { ok: true };
   }
 
-    /** Stop a pending job. Already-sent invites cannot be unsent. */
-  cancel(scheduleId: string): { ok: boolean; reason?: string } {
+  /**
+   * Call a meeting off. Its pending reminder (if any) stops, and it is marked
+   * cancelled — also when the reminder already went out, or the job is only in
+   * the database (storedStatus), since the meeting itself may still be ahead.
+   * The caller tells the guests.
+   */
+  cancel(scheduleId: string, storedStatus?: string): { ok: boolean; reason?: string } {
     const job = this.jobs.get(this.key(scheduleId));
-    if (!job) return { ok: false, reason: 'not_found' };
-    if (job.status !== 'scheduled') return { ok: false, reason: job.status };
+    const status = job?.status ?? storedStatus;
+    if (!status) return { ok: false, reason: 'not_found' };
+    if (status === 'cancelled' || status === 'running') return { ok: false, reason: status };
 
-    if (job.timeoutRef) clearTimeout(job.timeoutRef);
-    job.timeoutRef = null;
-    job.status = 'cancelled';
-    job.completedAt = new Date().toISOString();
+    if (job) {
+      if (job.timeoutRef) clearTimeout(job.timeoutRef);
+      job.timeoutRef = null;
+      job.status = 'cancelled';
+      job.completedAt = new Date().toISOString();
+    }
     void this.store.setStatus(scheduleId, 'cancelled');
     return { ok: true };
   }

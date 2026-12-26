@@ -30,6 +30,7 @@ import {
 } from './meeting-scheduler.service';
 import { MeetingsRepository } from 'src/meeting/meetings.repository';
 import { ScheduledJobsRepository } from 'src/meeting/scheduled-jobs.repository';
+import { RoomKeysService } from 'src/meeting/room-keys.service';
 import { AuthService } from 'src/auth/auth.service';
 import { AgentAuthService } from 'src/agent-auth/agent-auth.service';
 import { AgentPortalGuard } from 'src/agent-auth/agent-portal.guard';
@@ -47,6 +48,7 @@ export class PersonInfoController implements OnModuleInit {
     private readonly meetingsRepo: MeetingsRepository,
     private readonly jobsRepo: ScheduledJobsRepository,
     private readonly agentAuth: AgentAuthService,
+    private readonly roomKeys: RoomKeysService,
   ) {}
 
   private static readonly NOT_SIGNED_IN = {
@@ -395,6 +397,20 @@ export class PersonInfoController implements OnModuleInit {
     dto.hostEmail = me ?? undefined;
     if (!me) dto.hostLink = undefined;
 
+    // The organiser's host link carries the room's host key, so opening it on
+    // any device joins as host. The key is only ever put in when the caller
+    // proves they created the room by sending that same key back (it is handed
+    // out once, by /meeting/create, to the creator). Anyone else — a guest who
+    // signs in and re-invites to someone else's link — gets no key.
+    const inviteRoomId = this.roomIdOf(dto.meetingLink);
+    const provenHost =
+      !!me && !!inviteRoomId && this.roomKeys.isHostKey(inviteRoomId, dto.hostKey);
+    dto.hostLink = me
+      ? this.hostLinkFor(dto.meetingLink, provenHost ? dto.hostKey : undefined, dto.participantName)
+      : undefined;
+    // Never stored or forwarded beyond this point.
+    delete dto.hostKey;
+
     // Log the meeting and who it went to before anything is sent, so the
     // dashboard and the free-meeting count reflect it even if delivery later
     // fails. Keyed on room id, so re-inviting does not create a second row.
@@ -432,6 +448,13 @@ export class PersonInfoController implements OnModuleInit {
           data: null,
         };
       }
+
+      // Scheduling a meeting that is already booked (same link: the time was
+      // changed on the plan page and Schedule pressed again) moves that booking
+      // and sends everyone a calendar update, instead of adding a second
+      // booking and a second round of invitations.
+      const moved = await this.moveExistingBooking(dto, meetingId, meetingAt, me!, hostEmailSent);
+      if (moved) return moved;
 
       // Tell everyone NOW, carrying a calendar event for the future time.
       //
@@ -497,6 +520,138 @@ export class PersonInfoController implements OnModuleInit {
     }
 
     return { ...res, data: { result: (res as any)?.data, hostEmailSent } };
+  }
+
+  /**
+   * The organiser's host link: the meeting link plus host=1, the organiser's
+   * name and — only when given (proven by the caller) — the room's host key.
+   * Any key already in the link is dropped first, so a key can never be
+   * smuggled in through the link itself.
+   */
+  private hostLinkFor(meetingLink: string, hostKey?: string, hostName?: string): string | undefined {
+    try {
+      const url = new URL(meetingLink);
+      if (!url.searchParams.get('roomId')) return undefined;
+      url.searchParams.delete('hk');
+      url.searchParams.set('host', '1');
+      if (hostName?.trim()) url.searchParams.set('hn', hostName.trim());
+      else url.searchParams.delete('hn');
+      if (hostKey) url.searchParams.set('hk', hostKey);
+      return url.toString();
+    } catch {
+      return undefined;
+    }
+  }
+
+  private hasHostKey(link?: string): boolean {
+    try {
+      return !!new URL(link ?? '').searchParams.get('hk');
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * When this meeting already has a booking of this organiser's, move it to
+   * `meetingAt` (same as Reschedule) and tell everyone with a calendar
+   * update. Returns the response to send, or null to book it as new.
+   */
+  private async moveExistingBooking(
+    dto: SendCustomInviteDTO,
+    meetingId: number | null,
+    meetingAt: Date,
+    me: string,
+    hostEmailSent: boolean,
+  ) {
+    if (!meetingId) return null;
+    const existing = await this.jobsRepo.latestForMeeting(meetingId);
+    if (!existing) return null;
+
+    let prev: ScheduleMeta = {};
+    try {
+      prev = existing.Payload ? JSON.parse(existing.Payload) : {};
+    } catch {
+      prev = {};
+    }
+    // Someone else's booking on this room is never touched.
+    if (prev.hostEmail && String(prev.hostEmail).toLowerCase() !== me) return null;
+
+    const scheduleId = String(existing.ScheduleGuid);
+    const live = this.meetingSchedulerService.getJobStatus(scheduleId);
+    const status = live?.status ?? existing.Status;
+    if (status === 'running') {
+      return {
+        statusCode: 409,
+        isSuccess: false,
+        message:
+          'The reminder for this meeting is being sent right now. Please try again in a moment.',
+        data: null,
+      };
+    }
+
+    // Guests already invited stay invited; anyone newly added joins them.
+    const emails = Array.from(
+      new Set(
+        [...(prev.emails ?? []), ...(dto.emails ?? [])]
+          .map((e) => (e ?? '').trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    );
+    const nextMeta: ScheduleMeta = {
+      ...prev,
+      meetingId,
+      uid: prev.uid || this.meetingUid(dto.meetingLink),
+      meetingLink: dto.meetingLink,
+      title: dto.title?.trim() || prev.title,
+      hostName: dto.participantName?.trim() || prev.hostName,
+      hostEmail: me,
+      // A link that carries the host key beats one that does not (e.g. the plan
+      // page was reloaded and no longer holds the key).
+      hostLink: this.hasHostKey(dto.hostLink)
+        ? dto.hostLink
+        : this.hasHostKey(prev.hostLink)
+          ? prev.hostLink
+          : dto.hostLink || prev.hostLink,
+      emails,
+      durationMinutes:
+        Number(dto.durationMinutes) > 0 ? Number(dto.durationMinutes) : prev.durationMinutes ?? 60,
+      meetingAt: meetingAt.toISOString(),
+    };
+
+    const REMINDER_LEAD_MS = 10 * 60 * 1000;
+    const remindAt = new Date(
+      Math.max(meetingAt.getTime() - REMINDER_LEAD_MS, Date.now() + 60 * 1000),
+    );
+    const reminderDto = { ...dto, emails } as SendCustomInviteDTO;
+
+    const revived = this.meetingSchedulerService.revive(
+      scheduleId,
+      remindAt,
+      nextMeta,
+      async () => this.dispatchReminder(reminderDto),
+      existing.Status,
+    );
+    if (!revived.ok) return null;
+    // Persist the new time and details with the booking, so the list shows them.
+    this.meetingSchedulerService.updateMeta(scheduleId, nextMeta);
+
+    const notified = await this.sendCalendarUpdate(nextMeta, meetingAt, 'REQUEST');
+    return {
+      statusCode: 200,
+      isSuccess: true,
+      message:
+        (notified
+          ? 'This meeting was already scheduled, so it has been moved to the new time and everyone has been sent an updated calendar invitation.'
+          : 'This meeting was already scheduled, so it has been moved to the new time.') +
+        (hostEmailSent ? ' Your host link has been emailed to you.' : ''),
+      data: {
+        scheduleId,
+        runAt: remindAt.toISOString(),
+        meetingAt: meetingAt.toISOString(),
+        rescheduled: true,
+        hostEmailSent,
+      },
+    };
   }
 
   /**
@@ -728,7 +883,9 @@ export class PersonInfoController implements OnModuleInit {
         }
       }
     }
-    if (!meta) {
+    // Someone else's meeting is answered exactly like a missing one, so ids
+    // cannot be probed.
+    if (!meta || !this.ownsJob({ meta }, me)) {
       return {
         statusCode: 404,
         isSuccess: false,
@@ -816,8 +973,23 @@ export class PersonInfoController implements OnModuleInit {
       };
     }
 
-    const job = this.meetingSchedulerService.getJobStatus(scheduleId);
-    if (!job) {
+    // From the live timer if this process has it, otherwise from the stored
+    // row (a meeting whose reminder already went out is only there).
+    const live = this.meetingSchedulerService.getJobStatus(scheduleId);
+    let meta: ScheduleMeta | null = (live?.meta as ScheduleMeta) ?? null;
+    let storedStatus: string | undefined;
+    if (!meta) {
+      const row = await this.jobsRepo.loadOne(scheduleId);
+      if (row) {
+        storedStatus = row.Status;
+        try {
+          meta = row.Payload ? JSON.parse(row.Payload) : {};
+        } catch {
+          meta = {};
+        }
+      }
+    }
+    if (!meta || !this.ownsJob({ meta }, me)) {
       return {
         statusCode: 404,
         isSuccess: false,
@@ -827,26 +999,35 @@ export class PersonInfoController implements OnModuleInit {
       };
     }
 
-    const stopped = this.meetingSchedulerService.cancel(scheduleId);
+    // Once a meeting has started it can no longer be called off from here.
+    const startsAt = new Date(meta.meetingAt ?? live?.runAt ?? '');
+    if (!Number.isNaN(startsAt.getTime()) && startsAt.getTime() <= Date.now()) {
+      return {
+        statusCode: 409,
+        isSuccess: false,
+        message: 'This meeting has already started, so it can no longer be cancelled.',
+        data: null,
+      };
+    }
+
+    const stopped = this.meetingSchedulerService.cancel(scheduleId, storedStatus);
     if (!stopped.ok) {
       return {
         statusCode: 409,
         isSuccess: false,
         message:
-          stopped.reason === 'completed'
-            ? 'Invitations for this meeting have already been sent, so it can no longer be cancelled here.'
-            : `This meeting cannot be cancelled (${stopped.reason}).`,
+          stopped.reason === 'cancelled'
+            ? 'This meeting has already been cancelled.'
+            : stopped.reason === 'running'
+              ? 'The reminder for this meeting is being sent right now. Please try again in a moment.'
+              : `This meeting cannot be cancelled (${stopped.reason}).`,
         data: null,
       };
     }
 
     let notified = false;
     if (body?.notify !== false) {
-      notified = await this.sendCalendarUpdate(
-        job.meta,
-        new Date((job.meta as any)?.meetingAt || job.runAt),
-        'CANCEL',
-      );
+      notified = await this.sendCalendarUpdate(meta, startsAt, 'CANCEL');
     }
 
     return {

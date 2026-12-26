@@ -10,6 +10,7 @@ import { MediaController } from 'src/media/media.controller';
 import { MediaService } from 'src/media/media.service';
 import { MeetingsRepository } from 'src/meeting/meetings.repository';
 import { ScheduledJobsRepository } from 'src/meeting/scheduled-jobs.repository';
+import { RoomKeysService } from 'src/meeting/room-keys.service';
 import { MeetingSchedulerService } from 'src/person-info/meeting-scheduler.service';
 import { PersonInfoController } from 'src/person-info/personinfo.controller';
 import { PersonInfoService } from 'src/person-info/personinfo.service';
@@ -62,6 +63,7 @@ async function startApp(settings: Record<string, string>) {
       { provide: AuthService, useValue: { verifyToken: jest.fn() } },
       { provide: MeetingsRepository, useValue: {} },
       { provide: ScheduledJobsRepository, useValue: {} },
+      { provide: RoomKeysService, useValue: {} },
     ],
   }).compile();
 

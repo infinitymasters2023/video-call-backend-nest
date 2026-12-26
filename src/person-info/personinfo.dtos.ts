@@ -111,6 +111,16 @@ export class SendCustomInviteDTO {
   @IsString()
   hostLink?: string;
 
+  @ApiProperty({
+    required: false,
+    description:
+      "The room's host key, as /meeting/create returned it to the room's creator. " +
+      'Proves the caller created the room, so the emailed host link may carry it.',
+  })
+  @IsOptional()
+  @IsString()
+  hostKey?: string;
+
   @ApiProperty({ required: false })
   @IsOptional()
   @IsString()

@@ -126,6 +126,29 @@ export class ScheduledJobsRepository {
     }
   }
 
+  /**
+   * The newest job of a meeting that has not been cancelled, if any. Scheduling
+   * a meeting that already has one moves it rather than adding a second.
+   */
+  async latestForMeeting(meetingId: number): Promise<JobRow | null> {
+    if (!meetingId) return null;
+    try {
+      const rows = await this.db.query<JobRow>(
+        `SELECT TOP 1 ScheduleGuid, MeetingID, HostUserID, RunAt, Status,
+                SequenceNo, Payload, AttemptCount, LastError
+         FROM dbo.infymeet_scheduled_jobs
+         WHERE MeetingID = CAST(@MeetingID AS BIGINT)
+           AND Status <> 'cancelled'
+         ORDER BY CreatedDate DESC`,
+        { MeetingID: meetingId },
+      );
+      return rows[0] ?? null;
+    } catch (err) {
+      this.logger.warn(`Could not look up jobs for meeting ${meetingId}: ${err}`);
+      return null;
+    }
+  }
+
   /** One job by id, whatever its status — used to re-arm a meeting being moved. */
   async loadOne(scheduleGuid: string): Promise<JobRow | null> {
     try {
