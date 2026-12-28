@@ -72,6 +72,7 @@ export class WhatsappService {
                             Accept: 'application/json',
                             'X-AiSensy-Project-API-Pwd': apiKey,
                         },
+                        timeout: 15000,
                     },
                 ),
             );

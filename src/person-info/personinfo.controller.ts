@@ -197,185 +197,199 @@ export class PersonInfoController implements OnModuleInit {
 
   private async dispatchMeetingLink(sendMeetingDto: SendMeetingDTO) {
     const { meetingLink, quNumber, ...otherData } = sendMeetingDto;
-
-    // =========================
-    // GET COMMON DATA
-    // =========================
-
-    const commonInfo = await this.personInfoService.getMeetingClaimUserInfo(
-      quNumber ?? '',
-      sendMeetingDto.userEmail ?? '',
-      sendMeetingDto.userMobile ?? '',
-    );
-
-    const claimInfo = commonInfo?.data;
-
-    if (!claimInfo) {
+    const link = (meetingLink ?? '').trim();
+    if (!/^https?:\/\//i.test(link)) {
       return {
-        statusCode: 404,
+        statusCode: 400,
         isSuccess: false,
-        message: 'Claim/User info not found',
+        message: 'The meeting link is missing. Please reopen the share window and try again.',
         data: null,
       };
     }
 
-    // =========================
-    // GET EMAILS & MOBILES
-    // =========================
+    // ── The claim behind an agent's call, when there is one ──
+    // An ordinary meeting has no service call; its guests get a plain invite
+    // instead of being refused with "Claim/User info not found".
+    let claimInfo: any = null;
+    if ((quNumber ?? '').trim()) {
+      try {
+        const commonInfo = await this.withTimeout(
+          this.personInfoService.getMeetingClaimUserInfo(
+            quNumber ?? '',
+            sendMeetingDto.userEmail ?? '',
+            sendMeetingDto.userMobile ?? '',
+          ),
+          15000,
+          'claim lookup',
+        );
+        claimInfo = commonInfo?.data ?? null;
+      } catch (err) {
+        console.warn(`Claim lookup for ${quNumber} failed: ${err}`);
+      }
+    }
 
+    // ── Who to send to ──
     const sendTo = Object.values(otherData)
       .flat()
-      .filter((value) => value !== '');
+      .filter((value) => typeof value === 'string' && value.trim() !== '') as string[];
+    const { emails, mobiles } = await this.helperService.textEmailOrMobiles(sendTo);
+    if (emails.length === 0 && mobiles.length === 0) {
+      return {
+        statusCode: 400,
+        isSuccess: false,
+        message: 'Please enter a valid email address or 10-digit mobile number.',
+        data: null,
+      };
+    }
 
-    const { emails, mobiles } =
-      await this.helperService.textEmailOrMobiles(sendTo);
+    // The agent's own copy opens the call in agent mode.
+    const agentLink = claimInfo
+      ? this.withParams(link, { qu: quNumber ?? '', userid: claimInfo.userid ?? '', mode: 'AGENT' })
+      : link;
+    const sender = (sendMeetingDto.participantName ?? '').trim() || 'Infinity Customer Care';
 
-    const resInputData: {
-      type: string;
-      isSuccess: any;
-    }[] = [];
+    // Each message is tried on its own and time-limited, so one slow or failing
+    // channel (a blocked mail server, a slow SMS gateway) can neither hold the
+    // whole request open nor sink the messages that did go out.
+    const results: { type: string; channel: 'email' | 'sms' | 'whatsapp'; ok: boolean; isSuccess: any }[] = [];
+    const record = (type: string, channel: 'email' | 'sms' | 'whatsapp', ok: boolean, detail: string) =>
+      results.push({ type, channel, ok, isSuccess: ok ? detail : { message: detail } });
 
-    // =========================
-    // EMAIL SENDING
-    // =========================
-
-    if (emails && emails.length > 0) {
-      const subject = `Video Call for Processing Claim - Ticket ${claimInfo.TicketNO} , Loan No ${claimInfo.LoanNo} , Product ${claimInfo.productName}, Brand ${claimInfo.brand}`;
-
-      const data = { name: 'Customer' };
-
-      await Promise.all(
-        emails.map(async (email) => {
-          const updatedMeetingLink =
-            email === sendMeetingDto.userEmail
-              ? `${meetingLink}?qu=${quNumber}&userid=${claimInfo.userid}&mode=AGENT`
-              : meetingLink;
-
-          const template = `
+    const emailJobs = emails.map(async (email) => {
+      const href = email === sendMeetingDto.userEmail ? agentLink : link;
+      const subject = claimInfo
+        ? `Video Call for Processing Claim - Ticket ${claimInfo.TicketNO} , Loan No ${claimInfo.LoanNo} , Product ${claimInfo.productName}, Brand ${claimInfo.brand}`
+        : `${sender} invited you to a video meeting`;
+      const template = claimInfo
+        ? `
         <div dir="ltr">
-
-        <p>
-          Dear Customer,
-        </p>
-
+        <p>Dear Customer,</p>
         <p>
           This refers to your Claim -
-          Ticket <strong>${claimInfo.TicketNO}</strong>
-          Loan <strong>${claimInfo.LoanNo}</strong>.
-          Customer Name <strong>${claimInfo.customername}</strong>
-          Product <strong>${claimInfo.productName}</strong>
-          Brand <strong>${claimInfo.brand}</strong>.
+          Ticket <strong>${this.html(claimInfo.TicketNO)}</strong>
+          Loan <strong>${this.html(claimInfo.LoanNo)}</strong>.
+          Customer Name <strong>${this.html(claimInfo.customername)}</strong>
+          Product <strong>${this.html(claimInfo.productName)}</strong>
+          Brand <strong>${this.html(claimInfo.brand)}</strong>.
         </p>
-
-        <p>
-          You are requested to join the Video Meeting
-          via the weblink below:
-        </p>
-
-        <p>
-          📍 Meeting Link:
-          <a href="${updatedMeetingLink}">
-            Click Here
-          </a>
-        </p>
-
+        <p>You are requested to join the Video Meeting via the weblink below:</p>
+        <p>📍 Meeting Link: <a href="${this.html(href)}">Click Here</a></p>
         <p>
           Regards<br>
-          ${sendMeetingDto.participantName}<br>
+          ${this.html(sender)}<br>
           Customer Service Executive<br>
           Infinity Assurance Solutions Pvt. Ltd.
         </p>
+        </div>`
+        : `
+        <div dir="ltr">
+        <p>Hello,</p>
+        <p><strong>${this.html(sender)}</strong> has invited you to join a video meeting that is in progress now.</p>
+        <p>📍 Meeting Link: <a href="${this.html(href)}">Click here to join</a></p>
+        <p>
+          Regards<br>
+          ${this.html(sender)}<br>
+          Infinity Assurance Solutions Pvt. Ltd.
+        </p>
+        </div>`;
+      try {
+        // Values are already escaped above; keep Handlebars from reading {{ }} in them.
+        const res = await this.withTimeout(
+          this.helperService.sendEmail(template.replace(/{{/g, '\\{{'), { name: 'Customer' }, email, subject),
+          25000,
+          'email',
+        );
+        const ok = res === 'Email sent successfully';
+        record(email, 'email', ok, ok ? 'Email sent' : (res as any)?.message || 'Email could not be sent');
+      } catch (err: any) {
+        record(email, 'email', false, err?.message || 'Email could not be sent');
+      }
+    });
 
-        </div>
-        `;
+    const phoneJobs = mobiles.map(async (mobile) => {
+      const href = mobile === sendMeetingDto.userMobile ? agentLink : link;
+      // Same wording as the registered (DLT) SMS template; only its values change.
+      const ticket = claimInfo?.TicketNO ?? (quNumber || 'NA');
+      const message = `Hi, Pls Join VIDEO CALL Ticket No. ${ticket} via link ${href} 123456. Call Infinity Customer Care 8447882424 between 9AM-6PM Mon-Sat excluding holidays`;
 
-          const emailRes = await this.helperService.sendEmail(
-            template,
-            data,
-            email,
-            subject,
+      const sms = (async () => {
+        try {
+          const res = await this.withTimeout(
+            this.helperService.sendSmsChecked(mobile, message, '1107170365802623901'),
+            20000,
+            'SMS',
           );
-
-          resInputData.push({
-            type: email,
-            isSuccess: emailRes,
-          });
-        }),
-      );
-    }
-
-    // =========================
-    // SMS & WHATSAPP
-    // =========================
-
-    if (mobiles && mobiles.length > 0) {
-      await Promise.all(
-        mobiles.map(async (mobile) => {
-          const mobileMeetingLink =
-            mobile === sendMeetingDto.userMobile
-              ? `${meetingLink}?qu=${quNumber}&userid=${claimInfo.userid}&mode=AGENT`
-              : meetingLink;
-
-          const part1 = `Ticket No. ${claimInfo.TicketNO}`;
-
-          const part2 = mobileMeetingLink;
-
-          const part3 = '123456';
-
-          const part4 = 'Customer Care';
-
-          const part5 = '8447882424';
-
-          const part6 = 'between 9AM-6PM Mon-Sat excluding holidays';
-
-          const message = `Hi, Pls Join VIDEO CALL ${part1} via link ${part2} ${part3}. Call Infinity ${part4} ${part5} ${part6}`;
-
-          console.log('Sending SMS to:', mobile);
-
-          console.log('Generated message:', message);
-
-          const mobileRes = await this.helperService.sendSms(
-            mobile,
-            message,
-            '1107170365802623901',
+          record(mobile, 'sms', res.ok, res.ok ? 'SMS sent' : 'The SMS gateway did not accept the message');
+        } catch (err: any) {
+          record(mobile, 'sms', false, err?.message || 'SMS could not be sent');
+        }
+      })();
+      const whatsapp = (async () => {
+        try {
+          const res: any = await this.withTimeout(
+            this.whatsappService.sendMeetingLink(mobile, href),
+            20000,
+            'WhatsApp',
           );
+          const ok = !!res && res.success !== false && !res.errorMessage && !(res instanceof Error);
+          record(`whatsapp:${mobile}`, 'whatsapp', ok, ok ? 'WhatsApp sent' : 'WhatsApp message could not be sent');
+        } catch (err: any) {
+          record(`whatsapp:${mobile}`, 'whatsapp', false, err?.message || 'WhatsApp message could not be sent');
+        }
+      })();
+      await Promise.all([sms, whatsapp]);
+    });
 
-          resInputData.push({
-            type: mobile,
-            isSuccess: mobileRes,
-          });
+    await Promise.all([...emailJobs, ...phoneJobs]);
 
-          try {
-            console.log('======================');
-            console.log('Calling WhatsApp API');
-            console.log('Mobile =>', mobile);
-            console.log('Meeting Link =>', mobileMeetingLink);
-            console.log('======================');
-            const whatsappRes = await this.whatsappService.sendMeetingLink(
-              mobile,
-              mobileMeetingLink ?? '',
-            );
-            console.log('WhatsApp Response =>', whatsappRes);
-            resInputData.push({
-              type: `whatsapp:${mobile}`,
-              isSuccess: whatsappRes,
-            });
-          } catch (error) {
-            resInputData.push({
-              type: `whatsapp:${mobile}`,
-              isSuccess: error,
-            });
-          }
-        }),
-      );
-    }
+    // ── One clear answer ──
+    const sentTo = (channel: 'email' | 'sms' | 'whatsapp') =>
+      results.filter((r) => r.channel === channel && r.ok).map((r) => r.type.replace(/^whatsapp:/, ''));
+    const failed = results.filter((r) => !r.ok);
+    const parts: string[] = [];
+    if (sentTo('email').length) parts.push(`email to ${sentTo('email').join(', ')}`);
+    if (sentTo('sms').length) parts.push(`SMS to ${sentTo('sms').join(', ')}`);
+    if (sentTo('whatsapp').length) parts.push(`WhatsApp to ${sentTo('whatsapp').join(', ')}`);
+    const failText = failed
+      .map((r) => `${r.channel === 'email' ? 'Email' : r.channel === 'sms' ? 'SMS' : 'WhatsApp'} to ${r.type.replace(/^whatsapp:/, '')}`)
+      .join(', ');
+
+    const anyOk = parts.length > 0;
+    // A phone counts as reached when either SMS or WhatsApp got through.
+    const message = !anyOk
+      ? `The meeting link could not be sent (${failText}). Please check the details and try again.`
+      : failed.length
+        ? `Meeting link sent by ${parts.join('; ')}. Not sent: ${failText}.`
+        : `Meeting link sent by ${parts.join('; ')}.`;
 
     return {
-      statusCode: 200,
-      isSuccess: true,
-      message: 'InfyMeet link sent successfully',
-      data: resInputData,
+      statusCode: anyOk ? 200 : 502,
+      isSuccess: anyOk,
+      message,
+      data: results.map(({ type, channel, ok, isSuccess }) => ({ type, channel, ok, isSuccess })),
     };
+  }
+
+  /** Reject if `p` takes longer than `ms`, so a hung provider cannot hang the request. */
+  private withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    return Promise.race([
+      p,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${what} timed out`)), ms);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+
+  /** `link` with extra query parameters (it may already have some). */
+  private withParams(link: string, params: Record<string, string>): string {
+    try {
+      const url = new URL(link);
+      for (const [k, v] of Object.entries(params)) if (v) url.searchParams.set(k, v);
+      return url.toString();
+    } catch {
+      return link;
+    }
   }
   // =========================
   // CUSTOM EMAIL INVITE (no ticket / claim required)

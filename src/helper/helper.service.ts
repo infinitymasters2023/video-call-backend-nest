@@ -39,6 +39,10 @@ export class HelperService implements OnApplicationBootstrap {
         const smtpHost = config.get<string>('SMTP_HOST')?.trim();
         const smtpPort = Number(config.get<string>('SMTP_PORT')?.trim() || 0);
         const auth = { user: smtpUser, pass: smtpPass };
+        // Fail in seconds, not minutes: nodemailer's defaults wait 2 minutes to
+        // connect (and 10 on a stalled socket), so a blocked mail port left every
+        // send — and the screen waiting on it — hanging that long.
+        const timeouts = { connectionTimeout: 15000, greetingTimeout: 10000, socketTimeout: 20000 };
         this.transporter =
             smtpHost || smtpPort
                 ? createTransport({
@@ -47,10 +51,12 @@ export class HelperService implements OnApplicationBootstrap {
                       secure: (smtpPort || 465) === 465,
                       requireTLS: (smtpPort || 465) !== 465,
                       auth,
+                      ...timeouts,
                   })
                 : createTransport({
                       service: config.get<string>('SMTP_SERVICE')?.trim() || 'Gmail',
                       auth,
+                      ...timeouts,
                   });
     }
     /**
@@ -284,6 +290,7 @@ export class HelperService implements OnApplicationBootstrap {
                 from: 'ISHILD',
                 tid: contentTemplateId,
             },
+            timeout: 15000,
             },
         );
         console.log('SMS API response:', response.data);
