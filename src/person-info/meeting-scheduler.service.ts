@@ -274,7 +274,7 @@ export class MeetingSchedulerService implements OnModuleInit {
     const id = this.key(scheduleId);
     const existing = this.jobs.get(id);
     const status = existing?.status ?? storedStatus;
-    if (status === 'cancelled' || status === 'running') return { ok: false, reason: status };
+    if (status === 'cancelled' || status === 'running' || status === 'deleted') return { ok: false, reason: status };
 
     if (existing?.timeoutRef) clearTimeout(existing.timeoutRef);
     const job: MeetingScheduleJob = {
@@ -306,7 +306,7 @@ export class MeetingSchedulerService implements OnModuleInit {
     const job = this.jobs.get(this.key(scheduleId));
     const status = job?.status ?? storedStatus;
     if (!status) return { ok: false, reason: 'not_found' };
-    if (status === 'cancelled' || status === 'running') return { ok: false, reason: status };
+    if (status === 'cancelled' || status === 'running' || status === 'deleted') return { ok: false, reason: status };
 
     if (job) {
       if (job.timeoutRef) clearTimeout(job.timeoutRef);
@@ -315,6 +315,21 @@ export class MeetingSchedulerService implements OnModuleInit {
       job.completedAt = new Date().toISOString();
     }
     void this.store.setStatus(scheduleId, 'cancelled');
+    return { ok: true };
+  }
+
+  /**
+   * Take a past meeting off the organiser's lists. Its timer (if any) stops
+   * and the row is marked 'deleted' — kept, not erased, so meeting history and
+   * the free-meeting count stay right. A running job is left alone.
+   */
+  remove(scheduleId: string): { ok: boolean; reason?: string } {
+    const id = this.key(scheduleId);
+    const job = this.jobs.get(id);
+    if (job?.status === 'running') return { ok: false, reason: 'running' };
+    if (job?.timeoutRef) clearTimeout(job.timeoutRef);
+    this.jobs.delete(id);
+    void this.store.setStatus(scheduleId, 'deleted');
     return { ok: true };
   }
 

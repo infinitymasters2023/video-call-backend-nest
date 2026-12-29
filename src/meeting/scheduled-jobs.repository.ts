@@ -138,7 +138,7 @@ export class ScheduledJobsRepository {
                 SequenceNo, Payload, AttemptCount, LastError
          FROM dbo.infymeet_scheduled_jobs
          WHERE MeetingID = CAST(@MeetingID AS BIGINT)
-           AND Status <> 'cancelled'
+           AND Status NOT IN ('cancelled', 'deleted')
          ORDER BY CreatedDate DESC`,
         { MeetingID: meetingId },
       );
@@ -195,6 +195,7 @@ export class ScheduledJobsRepository {
          FROM dbo.infymeet_scheduled_jobs j
          INNER JOIN dbo.infymeet_meetings m ON m.MeetingID = j.MeetingID
          WHERE (@HostEmail = '' OR m.HostEmail = CAST(@HostEmail AS NVARCHAR(200)))
+           AND j.Status <> 'deleted'
          ORDER BY j.RunAt ASC`,
         { HostEmail: (hostEmail ?? '').trim().toLowerCase() },
       );

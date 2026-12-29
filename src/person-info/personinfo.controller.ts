@@ -1055,6 +1055,129 @@ export class PersonInfoController implements OnModuleInit {
   }
 
   /**
+   * Delete a past meeting from the organiser's lists.
+   *
+   * Only meetings that are over (ended, or cancelled): an upcoming or live one
+   * is cancelled or rescheduled instead. Nothing is sent to anyone — the
+   * meeting already happened.
+   */
+  @Post('/delete_meeting')
+  async deleteMeeting(
+    @Body() body: { scheduleId?: string },
+    @Headers('authorization') authorization?: string,
+  ) {
+    const me = await this.signedInEmail(authorization);
+    if (!me) return PersonInfoController.NOT_SIGNED_IN;
+
+    const scheduleId = (body?.scheduleId ?? '').trim();
+    if (!scheduleId) {
+      return { statusCode: 400, isSuccess: false, message: 'scheduleId is required', data: null };
+    }
+
+    // From the live timer if this process has it, else from the stored row.
+    const live = this.meetingSchedulerService.getJobStatus(scheduleId);
+    let meta: ScheduleMeta | null = (live?.meta as ScheduleMeta) ?? null;
+    let status: string | undefined = live?.status;
+    if (!meta) {
+      const row = await this.jobsRepo.loadOne(scheduleId);
+      if (row) {
+        status = row.Status;
+        try {
+          meta = row.Payload ? JSON.parse(row.Payload) : {};
+        } catch {
+          meta = {};
+        }
+      }
+    }
+
+    // Someone else's meeting is answered exactly like a missing one.
+    if (!meta || status === 'deleted' || !this.ownsJob({ meta }, me)) {
+      return {
+        statusCode: 404,
+        isSuccess: false,
+        message: 'This meeting could not be found. It may already have been deleted.',
+        data: null,
+      };
+    }
+
+    const start = new Date(meta.meetingAt ?? live?.runAt ?? '');
+    const minutes = Number(meta.durationMinutes) > 0 ? Number(meta.durationMinutes) : 60;
+    const ended = !Number.isNaN(start.getTime()) && start.getTime() + minutes * 60000 <= Date.now();
+    if (status !== 'cancelled' && !ended) {
+      return {
+        statusCode: 409,
+        isSuccess: false,
+        message: 'Only past meetings can be deleted. Cancel or reschedule an upcoming meeting instead.',
+        data: null,
+      };
+    }
+
+    const removed = this.meetingSchedulerService.remove(scheduleId);
+    if (!removed.ok) {
+      return {
+        statusCode: 409,
+        isSuccess: false,
+        message: 'This meeting is busy right now. Please try again in a moment.',
+        data: null,
+      };
+    }
+
+    return {
+      statusCode: 200,
+      isSuccess: true,
+      message: 'The meeting has been deleted.',
+      data: { scheduleId },
+    };
+  }
+
+  /**
+   * Delete every past meeting (ended or cancelled) of the signed-in organiser.
+   * Upcoming and live meetings are left alone; nothing is sent to anyone.
+   */
+  @Post('/delete_past_meetings')
+  async deletePastMeetings(@Headers('authorization') authorization?: string) {
+    const me = await this.signedInEmail(authorization);
+    if (!me) return PersonInfoController.NOT_SIGNED_IN;
+
+    const now = Date.now();
+    const isPast = (status: string | undefined, meetingAt: unknown, minutes: unknown) => {
+      if (status === 'running' || status === 'deleted') return false;
+      if (status === 'cancelled') return true;
+      const start = new Date(String(meetingAt ?? '')).getTime();
+      const mins = Number(minutes) > 0 ? Number(minutes) : 60;
+      return !Number.isNaN(start) && start + mins * 60000 <= now;
+    };
+
+    // Only this organiser's rows (listForHost filters on the signed-in email).
+    const ids = new Set<string>();
+    for (const r of await this.jobsRepo.listForHost(me)) {
+      let p: any = {};
+      try { p = r.Payload ? JSON.parse(r.Payload) : {}; } catch { p = {}; }
+      if (isPast(r.Status, p.meetingAt ?? r.RunAt, r.DurationMinutes ?? p.durationMinutes)) {
+        ids.add(String(r.ScheduleGuid));
+      }
+    }
+    // Anything only this process knows about (never persisted).
+    for (const j of this.meetingSchedulerService.listJobs({ hostEmail: me })) {
+      if (isPast(j.status, j.runAt, (j.meta as any)?.durationMinutes)) ids.add(String(j.scheduleId));
+    }
+
+    let deleted = 0;
+    for (const id of ids) {
+      if (this.meetingSchedulerService.remove(id).ok) deleted += 1;
+    }
+
+    return {
+      statusCode: 200,
+      isSuccess: true,
+      message: deleted === 0
+        ? 'There are no past meetings to delete.'
+        : `${deleted} past meeting${deleted === 1 ? '' : 's'} deleted.`,
+      data: { deleted },
+    };
+  }
+
+  /**
    * Short "starting soon" nudge for a meeting whose invite already went out.
    *
    * Deliberately carries no calendar attachment: the event is already in
