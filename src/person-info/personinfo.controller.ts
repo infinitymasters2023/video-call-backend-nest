@@ -1055,6 +1055,64 @@ export class PersonInfoController implements OnModuleInit {
   }
 
   /**
+   * The room's host key, for the account that organised the meeting.
+   *
+   * Host rights in a call come from this key, which /meeting/create hands to
+   * the creating tab only. Without it, the creator coming back later — after
+   * Leave, in a new tab, or on another device — was put in the waiting room of
+   * their own meeting as a guest. The key goes only to the signed-in account
+   * recorded as the meeting's host (or the organiser of one of its scheduled
+   * jobs); everyone else gets 403 and joins as a guest, as before.
+   */
+  @Get('/host_key')
+  async hostKey(
+    @Query('roomId') roomIdParam?: string,
+    @Headers('authorization') authorization?: string,
+  ) {
+    const me = await this.signedInEmail(authorization);
+    if (!me) return PersonInfoController.NOT_SIGNED_IN;
+
+    const roomId = (roomIdParam ?? '').trim();
+    if (!roomId || roomId.length > 100) {
+      return { statusCode: 400, isSuccess: false, message: 'roomId is required', data: null };
+    }
+
+    let owner = false;
+    const row = await this.meetingsRepo.findByRoomId(roomId);
+    if (
+      row &&
+      (row.MeetingType ?? '').toLowerCase() !== 'agent' &&
+      (row.HostEmail ?? '').trim().toLowerCase() === me
+    ) {
+      owner = true;
+    }
+    if (!owner) {
+      // A booking this account made for the room counts too.
+      const needle = roomId.toLowerCase();
+      const jobs = await this.jobsRepo.listForHost(me).catch(() => [] as any[]);
+      owner = jobs.some(
+        (j: any) =>
+          String(j?.RoomID || this.roomIdOf(j?.MeetingLink)).toLowerCase() === needle,
+      );
+    }
+    if (!owner) {
+      return {
+        statusCode: 403,
+        isSuccess: false,
+        message: 'Only the meeting organiser can join as host.',
+        data: null,
+      };
+    }
+
+    return {
+      statusCode: 200,
+      isSuccess: true,
+      message: 'OK',
+      data: { roomId, hostKey: this.roomKeys.hostKeyFor(roomId) },
+    };
+  }
+
+  /**
    * Delete a past meeting from the organiser's lists.
    *
    * Only meetings that are over (ended, or cancelled): an upcoming or live one
