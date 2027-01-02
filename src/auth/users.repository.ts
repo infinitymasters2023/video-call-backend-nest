@@ -18,6 +18,8 @@ export interface InfymeetUser {
   CreatedDate: Date | null;
   LastLoginDate: Date | null;
   AvatarUrl: string | null;
+  /** The one sign-in that is valid now. Undefined: this database has no such column. */
+  SessionID?: string | null;
 }
 
 /** The columns every read returns. PasswordHash is never in this list. */
@@ -61,10 +63,51 @@ export class UsersRepository {
     return this.avatarColumn;
   }
 
-  /** The read column list, with AvatarUrl only when the database has it. */
+  /** Resolved once it succeeds: does dbo.infymeet_users carry SessionID yet? */
+  private sessionColumn: Promise<boolean> | null = null;
+
+  /**
+   * Add the column behind "one account, one device", like the avatar one above.
+   * A failure is not remembered: a database that was briefly away must not
+   * switch the rule off until the next restart.
+   */
+  private ensureSessionColumn(): Promise<boolean> {
+    if (!this.sessionColumn) {
+      this.sessionColumn = this.db
+        .query<{ Present: number }>(
+          `IF COL_LENGTH('dbo.infymeet_users', 'SessionID') IS NULL
+             ALTER TABLE dbo.infymeet_users ADD SessionID VARCHAR(64) NULL;
+           SELECT CASE WHEN COL_LENGTH('dbo.infymeet_users', 'SessionID') IS NULL
+                       THEN 0 ELSE 1 END AS Present;`,
+        )
+        .then((rows) => Number(rows[0]?.Present ?? 0) === 1)
+        .catch((err) => {
+          this.sessionColumn = null;
+          this.logger.warn(`SessionID column unavailable, one-device sign-in is off: ${err}`);
+          return false;
+        });
+    }
+    return this.sessionColumn;
+  }
+
+  /** Make a new sign-in the only valid one. Null when the database cannot store it. */
+  async startSession(userId: number): Promise<string | null> {
+    if (!(await this.ensureSessionColumn())) return null;
+    const sessionId = randomBytes(24).toString('hex');
+    await this.db.query(
+      `UPDATE dbo.infymeet_users
+       SET SessionID = CAST(@SessionID AS VARCHAR(64))
+       WHERE UserID = CAST(@UserID AS BIGINT) AND ISNULL(IsDeleted, 0) = 0`,
+      { SessionID: sessionId, UserID: userId },
+    );
+    return sessionId;
+  }
+
+  /** The read column list, with AvatarUrl and SessionID only when the database has them. */
   private async columns(): Promise<string> {
     const present = await this.ensureAvatarColumn();
-    return `${USER_COLUMNS}, ${present ? 'AvatarUrl' : "CAST(NULL AS NVARCHAR(MAX)) AS AvatarUrl"}`;
+    const session = (await this.ensureSessionColumn()) ? ', SessionID' : '';
+    return `${USER_COLUMNS}, ${present ? 'AvatarUrl' : "CAST(NULL AS NVARCHAR(MAX)) AS AvatarUrl"}${session}`;
   }
 
   // ── Password hashing ────────────────────────────────────────────────

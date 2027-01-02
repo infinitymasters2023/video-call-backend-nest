@@ -2,8 +2,14 @@ import { Injectable, Logger } from '@nestjs/common';
 import { AuthService } from 'src/auth/auth.service';
 import { MeetingsRepository } from './meetings.repository';
 
-/** `signin`: no valid account. `unavailable`: it could not be checked just now. */
-export type GuestAccess = 'ok' | 'signin' | 'unavailable';
+/**
+ * `badroom`: not a meeting ID. `signin`: no valid account. `unavailable`: it
+ * could not be checked just now.
+ */
+export type GuestAccess = 'ok' | 'badroom' | 'signin' | 'unavailable';
+
+/** /meeting/create makes every room id with randomUUID. */
+const ROOM_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Who may ask to join a meeting.
@@ -28,7 +34,22 @@ export class MeetingAccessService {
     this.ticketRooms.add(roomId);
   }
 
+  isTicketRoom(roomId: string | undefined): boolean {
+    return !!roomId && this.ticketRooms.has(roomId);
+  }
+
+  onSessionReplaced(tell: (userId: number, sid: string) => void) {
+    this.auth.onSessionReplaced(tell);
+  }
+
+  /** Was `token` made by an earlier sign-in of this account than `sid`? */
+  isReplaced(token: unknown, userId: number, sid: string): boolean {
+    const session = this.auth.sessionOfToken(token);
+    return !!session && session.userId === userId && session.sid !== sid;
+  }
+
   async guestAccess(roomId: string, token: unknown): Promise<GuestAccess> {
+    if (!ROOM_ID.test(roomId)) return 'badroom';
     if (this.ticketRooms.has(roomId)) return 'ok';
 
     let unavailable = false;

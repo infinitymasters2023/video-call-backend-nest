@@ -144,9 +144,13 @@ export class AuthService implements OnApplicationBootstrap {
   ) {}
 
   /** Sign the token every authenticated surface reads, including the meeting. */
-  private signUserToken(user: InfymeetUser): string {
+  private async signUserToken(user: InfymeetUser): Promise<string> {
     const pub = this.users.toPublic(user);
+    // One account, one device: this sign-in replaces any earlier one.
+    const sid = await this.users.startSession(pub.userId);
+    if (sid) this.replacedListeners.forEach((tell) => tell(pub.userId, sid));
     return this.jwt.sign({
+      ...(sid ? { sid } : {}),
       sub: String(pub.userId),
       userId: pub.userId,
       email: pub.email,
@@ -154,6 +158,25 @@ export class AuthService implements OnApplicationBootstrap {
       role: pub.role,
       provider: pub.authProvider,
     });
+  }
+
+  private readonly replacedListeners: Array<(userId: number, sid: string) => void> = [];
+
+  /** Call `tell` whenever an account signs in, which ends its earlier sign-in. */
+  onSessionReplaced(tell: (userId: number, sid: string) => void) {
+    this.replacedListeners.push(tell);
+  }
+
+  /** The account and sign-in a token was made for, without asking the database. */
+  sessionOfToken(token: unknown): { userId: number; sid: string | null } | null {
+    if (typeof token !== 'string' || !token) return null;
+    try {
+      const payload = this.jwt.verify<Record<string, any>>(token);
+      const userId = Number(payload.userId ?? payload.sub);
+      return Number.isFinite(userId) ? { userId, sid: payload.sid ?? null } : null;
+    } catch {
+      return null;
+    }
   }
 
   /** True for localhost / 127.0.0.1 / private-LAN origins. */
@@ -463,7 +486,7 @@ export class AuthService implements OnApplicationBootstrap {
     }
 
     return {
-      access_token: this.signUserToken(signedIn),
+      access_token: await this.signUserToken(signedIn),
       user,
       record: signedIn,
     };
@@ -473,24 +496,34 @@ export class AuthService implements OnApplicationBootstrap {
   async loginWithPassword(email: string, password: string) {
     const record = await this.users.verifyLocalLogin(email.trim(), password);
     if (!record) return null;
-    return { access_token: this.signUserToken(record), record };
+    return { access_token: await this.signUserToken(record), record };
   }
 
-  /** Resolve a bearer token back to the live row, so a disabled user is rejected. */
+  /**
+   * Resolve a bearer token back to the live row, so a disabled user is
+   * rejected, and so is a device whose account has since signed in elsewhere.
+   */
   async resolveToken(token: string) {
-    let payload: Record<string, any>;
-    try {
-      payload = this.jwt.verify(token);
-    } catch {
-      return null;
+    return (await this.checkToken(token)).record;
+  }
+
+  /** As resolveToken, but also says when the reason is a newer sign-in. */
+  async checkToken(
+    token: string,
+  ): Promise<{ record: InfymeetUser | null; elsewhere: boolean }> {
+    const session = this.sessionOfToken(token);
+    if (!session) return { record: null, elsewhere: false };
+
+    const record = await this.users.findById(session.userId);
+    if (!record || record.IsActive === false) return { record: null, elsewhere: false };
+
+    // Undefined: the database has no SessionID column, so there is no rule.
+    // A sign-in from before the rule (no sid) matches an account that has not
+    // signed in since (null), so nobody has to sign in again just for the rule.
+    if (record.SessionID !== undefined && session.sid !== record.SessionID) {
+      return { record: null, elsewhere: true };
     }
-
-    const userId = Number(payload.userId ?? payload.sub);
-    if (!Number.isFinite(userId)) return null;
-
-    const record = await this.users.findById(userId);
-    if (!record || record.IsActive === false) return null;
-    return record;
+    return { record, elsewhere: false };
   }
 
   /**
@@ -597,7 +630,7 @@ export class AuthService implements OnApplicationBootstrap {
         message: 'Account created successfully',
         data: {
           ...this.users.toPublic(record),
-          accessToken: this.signUserToken(record),
+          accessToken: await this.signUserToken(record),
         },
       };
     } catch (err) {
@@ -680,7 +713,7 @@ export class AuthService implements OnApplicationBootstrap {
   async completeProfile(userId: number, mobile: string) {
     const record = await this.users.setVerifiedMobile(userId, mobile);
     if (!record) return null;
-    return { access_token: this.signUserToken(record), record };
+    return { access_token: await this.signUserToken(record), record };
   }
 
   // ── Signup contact verification ─────────────────────────────────────
@@ -965,7 +998,7 @@ export class AuthService implements OnApplicationBootstrap {
       message: 'Password updated',
       data: {
         ...this.users.toPublic(record),
-        accessToken: this.signUserToken(record),
+        accessToken: await this.signUserToken(record),
       },
     };
   }
@@ -975,7 +1008,7 @@ export class AuthService implements OnApplicationBootstrap {
     const record = await this.users.findByMobile(mobile.trim());
     if (!record || record.IsActive === false) return null;
     await this.users.touchLogin(Number(record.UserID));
-    return { access_token: this.signUserToken(record), record };
+    return { access_token: await this.signUserToken(record), record };
   }
 
   async newprofileloginBoth(dto: logininfoDTO) {

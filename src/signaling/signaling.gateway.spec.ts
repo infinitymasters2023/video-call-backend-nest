@@ -404,4 +404,33 @@ describe('SignalingGateway', () => {
       expect(guestAccess).not.toHaveBeenCalled();
     });
   });
+
+  it('takes an older device out when its account signs in again, except from a ticket call', () => {
+    jest.useFakeTimers();
+    let tell: (userId: number, sid: string) => void = () => undefined;
+    Object.assign((gateway as any).access, {
+      onSessionReplaced: (fn: typeof tell) => (tell = fn),
+      isReplaced: (token: string, userId: number, sid: string) =>
+        token.startsWith(`${userId}:`) && token !== `${userId}:${sid}`,
+      isTicketRoom: (roomId: string) => roomId === OTHER_ROOM,
+    });
+    gateway.afterInit();
+    const device = (id: string, token: string, roomId = ROOM) => {
+      const sock = joinAsHost(id, roomId);
+      (sock as any).handshake = { auth: { token } };
+      return sock;
+    };
+    const old = device('old', '1:a');
+    const current = device('new', '1:b');
+    const someoneElse = device('else', '2:a');
+    const ticket = device('ticket', '1:a', OTHER_ROOM);
+
+    tell(1, 'b');
+    jest.runAllTimers();
+    jest.useRealTimers();
+
+    expect(old.got('signed-in-elsewhere')).toHaveLength(1);
+    expect(old.disconnected).toBe(true);
+    expect([current, someoneElse, ticket].map((s) => s.disconnected)).toEqual([false, false, false]);
+  });
 });

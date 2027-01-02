@@ -5,6 +5,7 @@ import {
   MessageBody,
   ConnectedSocket,
   OnGatewayDisconnect,
+  OnGatewayInit,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { RoomKeysService } from 'src/meeting/room-keys.service';
@@ -44,7 +45,7 @@ function cleanMode(value: unknown): 'audio' | 'video' {
   // IIS/ARR often breaks permessage-deflate on the WebSocket upgrade.
   perMessageDeflate: false,
 })
-export class SignalingGateway implements OnGatewayDisconnect {
+export class SignalingGateway implements OnGatewayInit, OnGatewayDisconnect {
   @WebSocketServer()
   server!: Server;
 
@@ -52,6 +53,24 @@ export class SignalingGateway implements OnGatewayDisconnect {
     private readonly keys: RoomKeysService,
     private readonly access: MeetingAccessService,
   ) {}
+
+  afterInit() {
+    this.access.onSessionReplaced((userId, sid) => this.dropOlderDevices(userId, sid));
+  }
+
+  /**
+   * One account, one device: a new sign-in takes the account's other devices
+   * out of their calls. Ticket calls do not run on an account, so they stay.
+   */
+  private dropOlderDevices(userId: number, sid: string) {
+    for (const client of this.server.sockets.sockets.values()) {
+      if (!this.access.isReplaced(client.handshake?.auth?.token, userId, sid)) continue;
+      if (this.access.isTicketRoom((client as any).roomId)) continue;
+      client.emit('signed-in-elsewhere');
+      // Time for the message to arrive; the page normally leaves by itself.
+      setTimeout(() => client.disconnect(true), 1500);
+    }
+  }
 
   /** The room this socket has actually joined (not just knocked on), or null. */
   private joinedRoom(client: Socket): string | null {

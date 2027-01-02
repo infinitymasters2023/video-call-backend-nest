@@ -534,6 +534,24 @@ export class AuthController {
     };
   }
 
+  /**
+   * Is this device still the one signed in? Asked regularly by open pages, so
+   * it returns only the state: `ok`, `elsewhere` (a newer sign-in) or `out`.
+   */
+  @Get('session')
+  async session(
+    @Headers('authorization') authorization?: string,
+  ): Promise<ApiResponse> {
+    const token = (authorization ?? '').replace(/^Bearer\s+/i, '').trim();
+    const { record, elsewhere } = await this.authService.checkToken(token);
+    return {
+      statusCode: 200,
+      isSuccess: true,
+      message: 'OK',
+      data: { state: record ? 'ok' : elsewhere ? 'elsewhere' : 'out' },
+    };
+  }
+
   /** Who the bearer token belongs to. The frontend guard calls this on load. */
   @Get('me')
   async me(
