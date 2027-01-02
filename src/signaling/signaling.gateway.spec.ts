@@ -1,6 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { Server, Socket } from 'socket.io';
 import { RoomKeysService } from 'src/meeting/room-keys.service';
+import { MeetingAccessService } from 'src/meeting/meeting-access.service';
 import { SignalingGateway } from './signaling.gateway';
 
 /**
@@ -91,6 +92,7 @@ describe('SignalingGateway', () => {
   let keys: RoomKeysService;
   let hub: FakeHub;
   let gateway: SignalingGateway;
+  let guestAccess: jest.Mock;
 
   beforeEach(() => {
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -99,7 +101,8 @@ describe('SignalingGateway', () => {
       new ConfigService({ JWT_SECRET: 'unit-test-secret-0123456789abcdef' }),
     );
     hub = new FakeHub();
-    gateway = new SignalingGateway(keys);
+    guestAccess = jest.fn().mockResolvedValue('ok');
+    gateway = new SignalingGateway(keys, { guestAccess } as unknown as MeetingAccessService);
     gateway.server = hub.server as unknown as Server;
   });
 
@@ -107,7 +110,7 @@ describe('SignalingGateway', () => {
 
   function joinAsHost(id: string, roomId = ROOM): FakeSocket {
     const sock = hub.connect(id);
-    gateway.handleJoin(
+    void gateway.handleJoin(
       { roomId, userName: id, isAdmin: true, hostKey: keys.hostKeyFor(roomId) },
       sock.asSocket,
     );
@@ -115,35 +118,35 @@ describe('SignalingGateway', () => {
   }
 
   /** Knock, get admitted by `host`, then join with the pass. */
-  function joinAsGuest(id: string, host: FakeSocket, roomId = ROOM): FakeSocket {
+  async function joinAsGuest(id: string, host: FakeSocket, roomId = ROOM): Promise<FakeSocket> {
     const sock = hub.connect(id);
-    gateway.handleRequestJoin({ roomId, userName: id }, sock.asSocket);
+    await gateway.handleRequestJoin({ roomId, userName: id }, sock.asSocket);
     gateway.handleAdmitUser({ targetId: id }, host.asSocket);
     const [{ admitPass }] = sock.got('join-approved');
-    gateway.handleJoin({ roomId, userName: id, admitPass }, sock.asSocket);
+    await gateway.handleJoin({ roomId, userName: id, admitPass }, sock.asSocket);
     return sock;
   }
 
   describe('join-room', () => {
-    it('makes a socket host when it presents the room host key', () => {
+    it('makes a socket host when it presents the room host key', async () => {
       const host = joinAsHost('host');
       expect(host.rooms.has(ROOM)).toBe(true);
       expect((host as any).isAdmin).toBe(true);
       expect(host.got('join-waiting')).toHaveLength(0);
     });
 
-    it('turns a host claim without the key into a knock', () => {
+    it('turns a host claim without the key into a knock', async () => {
       const faker = hub.connect('faker');
-      gateway.handleJoin({ roomId: ROOM, userName: 'faker', isAdmin: true }, faker.asSocket);
+      await gateway.handleJoin({ roomId: ROOM, userName: 'faker', isAdmin: true }, faker.asSocket);
 
       expect(faker.rooms.has(ROOM)).toBe(false);
       expect((faker as any).isAdmin).toBe(false);
       expect(faker.got('join-waiting')).toEqual([{ roomId: ROOM, adminPresent: false }]);
     });
 
-    it("refuses another room's host key", () => {
+    it("refuses another room's host key", async () => {
       const faker = hub.connect('faker');
-      gateway.handleJoin(
+      await gateway.handleJoin(
         { roomId: ROOM, userName: 'faker', isAdmin: true, hostKey: keys.hostKeyFor(OTHER_ROOM) },
         faker.asSocket,
       );
@@ -151,10 +154,10 @@ describe('SignalingGateway', () => {
       expect(faker.got('join-waiting')).toHaveLength(1);
     });
 
-    it('sends a guest without an admit pass to the waiting room, and tells the host', () => {
+    it('sends a guest without an admit pass to the waiting room, and tells the host', async () => {
       const host = joinAsHost('host');
       const guest = hub.connect('guest');
-      gateway.handleJoin({ roomId: ROOM, userName: 'guest' }, guest.asSocket);
+      await gateway.handleJoin({ roomId: ROOM, userName: 'guest' }, guest.asSocket);
 
       expect(guest.rooms.has(ROOM)).toBe(false);
       expect(guest.got('join-waiting')).toEqual([{ roomId: ROOM, adminPresent: true }]);
@@ -163,9 +166,9 @@ describe('SignalingGateway', () => {
       ]);
     });
 
-    it('lets an admitted guest in with the pass, as a guest', () => {
+    it('lets an admitted guest in with the pass, as a guest', async () => {
       const host = joinAsHost('host');
-      const guest = joinAsGuest('guest', host);
+      const guest = await joinAsGuest('guest', host);
 
       expect(guest.rooms.has(ROOM)).toBe(true);
       expect((guest as any).isAdmin).toBe(false);
@@ -174,14 +177,14 @@ describe('SignalingGateway', () => {
       ]);
     });
 
-    it('keeps the guest a guest even if it claims host alongside its pass', () => {
+    it('keeps the guest a guest even if it claims host alongside its pass', async () => {
       const host = joinAsHost('host');
       const guest = hub.connect('guest');
-      gateway.handleRequestJoin({ roomId: ROOM, userName: 'guest' }, guest.asSocket);
+      await gateway.handleRequestJoin({ roomId: ROOM, userName: 'guest' }, guest.asSocket);
       gateway.handleAdmitUser({ targetId: 'guest' }, host.asSocket);
       const [{ admitPass }] = guest.got('join-approved');
 
-      gateway.handleJoin(
+      await gateway.handleJoin(
         { roomId: ROOM, userName: 'guest', admitPass, isAdmin: true },
         guest.asSocket,
       );
@@ -189,53 +192,53 @@ describe('SignalingGateway', () => {
       expect((guest as any).isAdmin).toBe(false);
     });
 
-    it('accepts the same pass again after a reconnect (new socket id)', () => {
+    it('accepts the same pass again after a reconnect (new socket id)', async () => {
       const host = joinAsHost('host');
-      const first = joinAsGuest('guest', host);
+      const first = await joinAsGuest('guest', host);
       const [{ admitPass }] = first.got('join-approved');
 
       const again = hub.connect('guest-reconnected');
-      gateway.handleJoin({ roomId: ROOM, userName: 'guest', admitPass }, again.asSocket);
+      await gateway.handleJoin({ roomId: ROOM, userName: 'guest', admitPass }, again.asSocket);
       expect(again.rooms.has(ROOM)).toBe(true);
     });
 
-    it('does not accept a pass issued for another room', () => {
+    it('does not accept a pass issued for another room', async () => {
       const hostB = joinAsHost('host-b', OTHER_ROOM);
-      const guest = joinAsGuest('guest', hostB, OTHER_ROOM);
+      const guest = await joinAsGuest('guest', hostB, OTHER_ROOM);
       const [{ admitPass }] = guest.got('join-approved');
 
       const sneaky = hub.connect('sneaky');
-      gateway.handleJoin({ roomId: ROOM, userName: 'sneaky', admitPass }, sneaky.asSocket);
+      await gateway.handleJoin({ roomId: ROOM, userName: 'sneaky', admitPass }, sneaky.asSocket);
       expect(sneaky.rooms.has(ROOM)).toBe(false);
       expect(sneaky.got('join-waiting')).toHaveLength(1);
     });
   });
 
   describe('admit-user / deny-user', () => {
-    it('ignores admit-user from a socket that is not host', () => {
+    it('ignores admit-user from a socket that is not host', async () => {
       const host = joinAsHost('host');
-      const guest = joinAsGuest('guest', host);
+      const guest = await joinAsGuest('guest', host);
       const knocker = hub.connect('knocker');
-      gateway.handleRequestJoin({ roomId: ROOM, userName: 'knocker' }, knocker.asSocket);
+      await gateway.handleRequestJoin({ roomId: ROOM, userName: 'knocker' }, knocker.asSocket);
 
       gateway.handleAdmitUser({ targetId: 'knocker' }, guest.asSocket);
       expect(knocker.got('join-approved')).toHaveLength(0);
     });
 
-    it('does not let a host admit someone into a different room', () => {
+    it('does not let a host admit someone into a different room', async () => {
       const hostA = joinAsHost('host-a', ROOM);
       joinAsHost('host-b', OTHER_ROOM);
       const knocker = hub.connect('knocker');
-      gateway.handleRequestJoin({ roomId: OTHER_ROOM, userName: 'knocker' }, knocker.asSocket);
+      await gateway.handleRequestJoin({ roomId: OTHER_ROOM, userName: 'knocker' }, knocker.asSocket);
 
       gateway.handleAdmitUser({ roomId: OTHER_ROOM, targetId: 'knocker' }, hostA.asSocket);
       gateway.handleAdmitUser({ targetId: 'knocker' }, hostA.asSocket);
       expect(knocker.got('join-approved')).toHaveLength(0);
     });
 
-    it('only denies someone actually knocking on the host room', () => {
+    it('only denies someone actually knocking on the host room', async () => {
       const host = joinAsHost('host');
-      const guest = joinAsGuest('guest', host);
+      const guest = await joinAsGuest('guest', host);
 
       gateway.handleDenyUser({ targetId: 'guest' }, host.asSocket);
       expect(guest.got('join-denied')).toHaveLength(0);
@@ -243,11 +246,11 @@ describe('SignalingGateway', () => {
   });
 
   describe('host-only actions', () => {
-    it('lets the host kick a member of their own room', () => {
+    it('lets the host kick a member of their own room', async () => {
       jest.useFakeTimers();
       try {
         const host = joinAsHost('host');
-        const guest = joinAsGuest('guest', host);
+        const guest = await joinAsGuest('guest', host);
 
         gateway.handleKickUser({ roomId: ROOM, targetId: 'guest' }, host.asSocket);
         jest.runAllTimers();
@@ -258,18 +261,18 @@ describe('SignalingGateway', () => {
       }
     });
 
-    it('refuses kick-user from a guest', () => {
+    it('refuses kick-user from a guest', async () => {
       const host = joinAsHost('host');
-      const guest = joinAsGuest('guest', host);
+      const guest = await joinAsGuest('guest', host);
 
       gateway.handleKickUser({ roomId: ROOM, targetId: 'host' }, guest.asSocket);
       expect(host.got('kick-user')).toHaveLength(0);
     });
 
-    it('cannot reach into another room (kick, mute, end)', () => {
+    it('cannot reach into another room (kick, mute, end)', async () => {
       const hostA = joinAsHost('host-a', ROOM);
       const hostB = joinAsHost('host-b', OTHER_ROOM);
-      const guestB = joinAsGuest('guest-b', hostB, OTHER_ROOM);
+      const guestB = await joinAsGuest('guest-b', hostB, OTHER_ROOM);
 
       gateway.handleKickUser({ roomId: OTHER_ROOM, targetId: 'guest-b' }, hostA.asSocket);
       gateway.handleMuteRequest({ roomId: OTHER_ROOM, targetId: 'guest-b' }, hostA.asSocket);
@@ -282,10 +285,10 @@ describe('SignalingGateway', () => {
       expect(hostA.got('meeting-ended')).toEqual([{ roomId: ROOM, reason: 'admin-ended' }]);
     });
 
-    it('ignores switch-camera from a guest that says it is admin', () => {
+    it('ignores switch-camera from a guest that says it is admin', async () => {
       const host = joinAsHost('host');
-      const guest = joinAsGuest('guest', host);
-      const other = joinAsGuest('other', host);
+      const guest = await joinAsGuest('guest', host);
+      const other = await joinAsGuest('other', host);
 
       gateway.handleSwitchCamera({ isAdmin: true, targetId: 'other' }, guest.asSocket);
       expect(other.got('switch-camera')).toHaveLength(0);
@@ -295,11 +298,51 @@ describe('SignalingGateway', () => {
     });
   });
 
-  describe('relays', () => {
-    it('relays nothing from a socket still in the waiting room', () => {
+  describe('recording notice', () => {
+    const last = (s: FakeSocket) => s.got('recording-state').at(-1)?.recorders;
+
+    it('tells the whole room when someone starts and stops, and no other room', async () => {
+      const host = joinAsHost('host');
+      const guest = await joinAsGuest('guest', host);
+      const other = joinAsHost('other', OTHER_ROOM);
+
+      gateway.handleRecording({ on: true }, host.asSocket);
+      expect(last(guest)).toEqual([{ socketId: 'host', userName: 'host' }]);
+      gateway.handleRecording({ on: false }, host.asSocket);
+      expect(last(guest)).toEqual([]);
+      expect(other.got('recording-state')).toHaveLength(0);
+    });
+
+    it('tells someone who joins while a recording is running', async () => {
+      const host = joinAsHost('host');
+      gateway.handleRecording({ on: true }, host.asSocket);
+      const guest = await joinAsGuest('guest', host);
+      expect(last(guest)).toEqual([{ socketId: 'host', userName: 'host' }]);
+    });
+
+    it('clears the notice when the recorder leaves', async () => {
+      const host = joinAsHost('host');
+      const guest = await joinAsGuest('guest', host);
+      gateway.handleRecording({ on: true }, host.asSocket);
+      host.leave(ROOM);
+      gateway.handleDisconnect(host.asSocket);
+      expect(last(guest)).toEqual([]);
+    });
+
+    it('ignores a socket still in the waiting room', async () => {
       const host = joinAsHost('host');
       const knocker = hub.connect('knocker');
-      gateway.handleRequestJoin({ roomId: ROOM, userName: 'knocker' }, knocker.asSocket);
+      await gateway.handleRequestJoin({ roomId: ROOM, userName: 'knocker' }, knocker.asSocket);
+      gateway.handleRecording({ on: true }, knocker.asSocket);
+      expect(host.got('recording-state')).toHaveLength(0);
+    });
+  });
+
+  describe('relays', () => {
+    it('relays nothing from a socket still in the waiting room', async () => {
+      const host = joinAsHost('host');
+      const knocker = hub.connect('knocker');
+      await gateway.handleRequestJoin({ roomId: ROOM, userName: 'knocker' }, knocker.asSocket);
 
       gateway.handleOffer({ targetId: 'host', sdp: 'x' }, knocker.asSocket);
       gateway.handleMicToggle({ muted: true }, knocker.asSocket);
@@ -307,9 +350,9 @@ describe('SignalingGateway', () => {
       expect(host.got('toggle-mic')).toHaveLength(0);
     });
 
-    it('keeps WebRTC signalling inside the sender room', () => {
+    it('keeps WebRTC signalling inside the sender room', async () => {
       const hostA = joinAsHost('host-a', ROOM);
-      const guestA = joinAsGuest('guest-a', hostA);
+      const guestA = await joinAsGuest('guest-a', hostA);
       const hostB = joinAsHost('host-b', OTHER_ROOM);
 
       gateway.handleOffer({ targetId: 'host-b', sdp: 'x' }, guestA.asSocket);
@@ -319,6 +362,46 @@ describe('SignalingGateway', () => {
       expect(hostA.got('offer')).toEqual([
         { targetId: 'host-a', sdp: 'x', senderId: 'guest-a' },
       ]);
+    });
+  });
+
+  describe('who may ask to join', () => {
+    const knock = async (reason: string) => {
+      guestAccess.mockResolvedValue(reason);
+      const host = joinAsHost('host');
+      const guest = hub.connect('guest');
+      (guest as any).handshake = { auth: { token: 'tok' } };
+      await gateway.handleRequestJoin({ roomId: ROOM, userName: 'guest' }, guest.asSocket);
+      return { host, guest };
+    };
+
+    it('passes the sign-in of the socket to the check', async () => {
+      await knock('ok');
+      expect(guestAccess).toHaveBeenCalledWith(ROOM, 'tok');
+    });
+
+    it.each(['signin', 'unavailable'])('refuses a participant (%s) without telling the host', async (reason) => {
+      const { host, guest } = await knock(reason);
+      expect(guest.got('join-refused')).toEqual([{ roomId: ROOM, reason }]);
+      expect(guest.got('join-waiting')).toHaveLength(0);
+      expect(host.got('join-request')).toHaveLength(0);
+
+      // The host cannot let them in by id either: they are not waiting.
+      gateway.handleAdmitUser({ targetId: 'guest' }, host.asSocket);
+      expect(guest.got('join-approved')).toHaveLength(0);
+    });
+
+    it('checks a join-room without a pass the same way', async () => {
+      guestAccess.mockResolvedValue('signin');
+      const guest = hub.connect('guest');
+      await gateway.handleJoin({ roomId: ROOM, userName: 'guest' }, guest.asSocket);
+      expect(guest.rooms.has(ROOM)).toBe(false);
+      expect(guest.got('join-refused')).toHaveLength(1);
+    });
+
+    it('does not check a host with the room key', async () => {
+      joinAsHost('host');
+      expect(guestAccess).not.toHaveBeenCalled();
     });
   });
 });

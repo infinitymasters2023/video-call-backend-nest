@@ -8,6 +8,7 @@ import {
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { RoomKeysService } from 'src/meeting/room-keys.service';
+import { GuestAccess, MeetingAccessService } from 'src/meeting/meeting-access.service';
 
 /** Room ids are server-issued UUIDs; anything else is not worth a lookup. */
 function cleanRoomId(value: unknown): string | null {
@@ -47,7 +48,10 @@ export class SignalingGateway implements OnGatewayDisconnect {
   @WebSocketServer()
   server!: Server;
 
-  constructor(private readonly keys: RoomKeysService) {}
+  constructor(
+    private readonly keys: RoomKeysService,
+    private readonly access: MeetingAccessService,
+  ) {}
 
   /** The room this socket has actually joined (not just knocked on), or null. */
   private joinedRoom(client: Socket): string | null {
@@ -96,6 +100,7 @@ export class SignalingGateway implements OnGatewayDisconnect {
 
     if (client.rooms.has(prev)) {
       client.leave(prev);
+      this.stopRecordingNotice(client, prev);
       this.server.to(prev).emit('user-left', {
         userName: (client as any).userName || 'User',
         socketId: client.id,
@@ -163,7 +168,7 @@ export class SignalingGateway implements OnGatewayDisconnect {
   // REQUEST TO JOIN (guest "knock" → waiting room)
   // =========================
   @SubscribeMessage('request-join')
-  handleRequestJoin(
+  async handleRequestJoin(
     @MessageBody()
     data: { roomId: string; userName?: string; mode?: 'audio' | 'video' },
     @ConnectedSocket() client: Socket,
@@ -174,6 +179,26 @@ export class SignalingGateway implements OnGatewayDisconnect {
     // Already inside this room: a stray knock must not flip them to "waiting",
     // which would hide their eventual departure from everyone else.
     if (this.joinedRoom(client) === roomId) return;
+
+    // A participant must be signed in (ticket customers excepted). Checked here
+    // because the page's own check can be skipped. One check at a time each.
+    if ((client as any).checkingAccess) return;
+    (client as any).checkingAccess = true;
+    let access: GuestAccess;
+    try {
+      access = await this.access.guestAccess(roomId, client.handshake?.auth?.token);
+    } catch {
+      access = 'unavailable';
+    } finally {
+      (client as any).checkingAccess = false;
+    }
+    // Gone, or let in, while that was being checked.
+    if (client.connected === false || this.joinedRoom(client) === roomId) return;
+    if (access !== 'ok') {
+      client.emit('join-refused', { roomId, reason: access });
+      return;
+    }
+
     this.leaveCurrentRoom(client, roomId);
 
     const userName = cleanName(data?.userName, 'Guest');
@@ -332,8 +357,7 @@ export class SignalingGateway implements OnGatewayDisconnect {
       if (data?.isAdmin) {
         console.warn(`❌ ${userName} claimed host of ${roomId} without a valid host key`);
       }
-      this.handleRequestJoin({ roomId, userName, mode }, client);
-      return;
+      return this.handleRequestJoin({ roomId, userName, mode }, client);
     }
 
     if (!alreadyInRoom && existingRoom && existingRoom.size >= 12) {
@@ -388,6 +412,10 @@ export class SignalingGateway implements OnGatewayDisconnect {
         client.emit('existing-users', { peers });
       }
     }
+
+    // Somebody arriving during a recording is told straight away.
+    const recorders = this.recordersIn(roomId);
+    if (recorders.length) client.emit('recording-state', { recorders });
 
     if (!alreadyInRoom) {
       client.to(roomId).emit('user-joined', {
@@ -887,6 +915,49 @@ export class SignalingGateway implements OnGatewayDisconnect {
   }
 
   // =========================
+  // RECORDING NOTICE
+  // =========================
+  /** Who in the room is recording right now. */
+  private recordersIn(roomId: string): Array<{ socketId: string; userName: string }> {
+    const recorders: Array<{ socketId: string; userName: string }> = [];
+    for (const sid of this.server.sockets.adapter.rooms.get(roomId) ?? []) {
+      const sock = this.server.sockets.sockets.get(sid) as any;
+      if (sock?.recording) {
+        recorders.push({ socketId: sid, userName: sock.userName || 'Someone' });
+      }
+    }
+    return recorders;
+  }
+
+  /** A recorder is gone from `roomId`: the people still there are told. */
+  private stopRecordingNotice(client: Socket, roomId: string) {
+    if (!(client as any).recording) return;
+    (client as any).recording = false;
+    this.server.to(roomId).emit('recording-state', {
+      recorders: this.recordersIn(roomId).filter((r) => r.socketId !== client.id),
+    });
+  }
+
+  /**
+   * Somebody started or stopped recording on their own device. The whole room
+   * gets the list of who is recording, so nobody is recorded without knowing.
+   * The name is the one they joined with, not one sent here.
+   */
+  @SubscribeMessage('recording')
+  handleRecording(
+    @MessageBody() data: { on?: boolean },
+    @ConnectedSocket() client: Socket,
+  ) {
+    const roomId = this.joinedRoom(client);
+    if (!roomId) return;
+    const on = !!data?.on;
+    if (!!(client as any).recording === on) return;
+    (client as any).recording = on;
+    this.server.to(roomId).emit('recording-state', { recorders: this.recordersIn(roomId) });
+    console.log(`⏺ ${(client as any).userName} ${on ? 'started' : 'stopped'} recording in ${roomId}`);
+  }
+
+  // =========================
   // AI NOTES
   // =========================
   /** The notes host for a room, if they are still in it. */
@@ -1137,6 +1208,7 @@ export class SignalingGateway implements OnGatewayDisconnect {
     }
 
     if (roomId) {
+      this.stopRecordingNotice(client, roomId);
       client.to(roomId).emit('user-left', {
         userName: userName || 'User',
         socketId: client.id,

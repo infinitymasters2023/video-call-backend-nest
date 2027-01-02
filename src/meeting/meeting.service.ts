@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { MeetingsRepository } from './meetings.repository';
 import { AuthService } from 'src/auth/auth.service';
 import { RoomKeysService } from './room-keys.service';
+import { MeetingAccessService } from './meeting-access.service';
 
 @Injectable()
 export class MeetingService {
@@ -13,6 +14,7 @@ export class MeetingService {
     private readonly repo: MeetingsRepository,
     private readonly auth: AuthService,
     private readonly keys: RoomKeysService,
+    private readonly access: MeetingAccessService,
   ) {}
 
   /**
@@ -35,6 +37,7 @@ export class MeetingService {
     };
 
     this.meetings.set(roomId, meeting);
+    if (data?.isAgent || data?.ticketNo) this.access.rememberTicketRoom(roomId);
 
     // Logging runs in the background on purpose. The caller only needs the room
     // id, and the database round trips (token lookup plus insert) would

@@ -4,10 +4,12 @@ import { AuthService } from 'src/auth/auth.service';
 import { MeetingService } from './meeting.service';
 import { MeetingsRepository } from './meetings.repository';
 import { RoomKeysService } from './room-keys.service';
+import { MeetingAccessService } from './meeting-access.service';
 
 describe('MeetingService', () => {
   let service: MeetingService;
   let keys: RoomKeysService;
+  let access: MeetingAccessService;
   const repo = { recordMeeting: jest.fn().mockResolvedValue(undefined) };
   const auth = { resolveToken: jest.fn().mockResolvedValue(null), publicUser: jest.fn() };
 
@@ -16,6 +18,7 @@ describe('MeetingService', () => {
       providers: [
         MeetingService,
         RoomKeysService,
+        MeetingAccessService,
         { provide: MeetingsRepository, useValue: repo },
         { provide: AuthService, useValue: auth },
         {
@@ -32,6 +35,7 @@ describe('MeetingService', () => {
 
     service = module.get<MeetingService>(MeetingService);
     keys = module.get<RoomKeysService>(RoomKeysService);
+    access = module.get<MeetingAccessService>(MeetingAccessService);
   });
 
   it('should be defined', () => {
@@ -44,5 +48,13 @@ describe('MeetingService', () => {
     expect(keys.isHostKey(created.roomId, created.hostKey)).toBe(true);
     // GET /meeting/:roomId returns this to anyone with the id.
     expect(service.getMeeting(created.roomId)).not.toHaveProperty('hostKey');
+  });
+
+  it('opens only ticket meetings to people without an account', async () => {
+    const ticket = await service.createMeeting({ isAgent: true });
+    const plain = await service.createMeeting({});
+    (repo as any).findByRoomId = jest.fn().mockResolvedValue(null);
+    expect(await access.guestAccess(ticket.roomId, undefined)).toBe('ok');
+    expect(await access.guestAccess(plain.roomId, undefined)).toBe('signin');
   });
 });
